@@ -1,0 +1,255 @@
+package com.jimmy.myvideo
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.PowerManager
+import android.os.StatFs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.IOException
+
+/** Runs up to [MAX_RUNNING] downloads at a time; the rest wait in the list. */
+class DownloadService : Service() {
+    companion object {
+        private const val CHANNEL = "downloads"
+        private const val DONE_CHANNEL = "done"
+        private const val NOTIFICATION_ID = 2027
+        private const val MAX_RUNNING = 2
+
+        fun tempDir(context: Context) = File(context.filesDir, "downloads")
+
+        /** Queue (or continue) a download. */
+        fun start(context: Context, id: Long) {
+            DownloadStore.patch(context, id) { it.copy(state = State.QUEUED, message = "") }
+            try {
+                context.startForegroundService(Intent(context, DownloadService::class.java))
+            } catch (e: IllegalStateException) {
+                AppLog.error("下載", "系統不允許背景下載", e)
+                DownloadStore.patch(context, id) {
+                    it.copy(state = State.PAUSED, message = "系統暫時不允許背景下載，請稍後按「繼續」")
+                }
+            }
+        }
+
+        fun pause(context: Context, id: Long) =
+            DownloadStore.patch(context, id) { it.copy(state = State.PAUSED, message = "") }
+
+        fun delete(context: Context, item: DownloadRecord, withFile: Boolean) {
+            // A running job notices that its record is gone and cleans up after itself.
+            DownloadStore.remove(context, item.id)
+            Fetcher.deleteAll(tempDir(context), item.id)
+            if (withFile && item.uri.isNotBlank()) VideoSaver.delete(context, android.net.Uri.parse(item.uri))
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val jobs = HashMap<Long, Job>()
+    private var lastStartId = 0
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val notifications by lazy { getSystemService(NotificationManager::class.java) }
+
+    override fun onBind(intent: Intent?) = null
+
+    override fun onCreate() {
+        super.onCreate()
+        AppLog.init(this)
+        DownloadStore.init(this)
+        notifications.createNotificationChannel(
+            NotificationChannel(CHANNEL, "下載進度", NotificationManager.IMPORTANCE_LOW))
+        notifications.createNotificationChannel(
+            NotificationChannel(DONE_CHANNEL, "下載完成", NotificationManager.IMPORTANCE_DEFAULT))
+        // The list is the single source of truth: jobs follow the states in it.
+        scope.launch { DownloadStore.items.collect { sync(it) } }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+        try {
+            startForeground(NOTIFICATION_ID, notification(DownloadStore.items.value))
+        } catch (e: IllegalStateException) {
+            AppLog.error("下載", "系統不允許背景下載", e)
+            pauseAll("系統暫時不允許背景下載，請稍後按「繼續」")
+        }
+        sync(DownloadStore.items.value)
+        return START_NOT_STICKY
+    }
+
+    private fun sync(items: List<DownloadRecord>) {
+        val active = items.filter { it.state == State.RUNNING || it.state == State.QUEUED }.map { it.id }.toSet()
+        jobs.filterKeys { it !in active }.values.forEach { it.cancel() }
+        // Paused and continued so quickly that the job never noticed: it is still running.
+        items.filter { it.state == State.QUEUED && jobs[it.id]?.isActive == true }.forEach { item ->
+            DownloadStore.patch(this, item.id) { it.copy(state = State.RUNNING) }
+        }
+        // A job that is still stopping keeps its place, so two never write the same files.
+        val waiting = items.filter { it.state == State.QUEUED && it.id !in jobs }.sortedBy { it.id }
+        for (item in waiting.take((MAX_RUNNING - jobs.size).coerceAtLeast(0))) launchJob(item)
+        if (jobs.isEmpty() && active.isEmpty()) {
+            wakeLock?.takeIf { it.isHeld }?.release()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(lastStartId)
+        } else {
+            if (wakeLock?.isHeld != true) wakeLock = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "myVideo:download")
+                .apply { setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) }
+            notifications.notify(NOTIFICATION_ID, notification(items))
+        }
+    }
+
+    private fun launchJob(item: DownloadRecord) {
+        val job = scope.launch(Dispatchers.IO, kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                run(item)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.error("下載", "失敗 " + item.title, e)
+                val reason = if (Fetcher.isDiskFull(e)) "手機儲存空間不足，請清出空間後按「繼續」"
+                    else e.message ?: "下載中斷"
+                DownloadStore.patch(this@DownloadService, item.id) {
+                    if (it.state == State.RUNNING || it.state == State.QUEUED)
+                        it.copy(state = State.FAILED, message = reason) else it
+                }
+            }
+        }
+        jobs[item.id] = job
+        job.invokeOnCompletion {
+            scope.launch(Dispatchers.Main) {
+                jobs.remove(item.id)
+                if (DownloadStore.get(item.id) == null) Fetcher.deleteAll(tempDir(this@DownloadService), item.id)
+                sync(DownloadStore.items.value)
+            }
+        }
+        DownloadStore.patch(this, item.id) { it.copy(state = State.RUNNING, message = "正在連線") }
+        job.start()
+    }
+
+    private suspend fun run(item: DownloadRecord) {
+        val context = currentCoroutineContext()
+        val dir = tempDir(this)
+        val merged = File(dir, item.id.toString() + ".merged.mp4")
+        val mergedOk = File(dir, item.id.toString() + ".merged.ok")
+        val checkActive = { context.ensureActive() }
+        fun status(message: String, percent: Int, bytes: Long? = null) {
+            // Never bring back a state the user has just changed.
+            DownloadStore.patch(this, item.id, save = false) {
+                if (it.state != State.RUNNING) it
+                else it.copy(message = message, progress = percent.coerceIn(0, 99), bytes = bytes ?: it.bytes)
+            }
+        }
+        AppLog.log("下載", "開始 " + item.kind + " " + item.label + " " + item.url.substringBefore('?').takeLast(100))
+
+        var result = merged
+        var extension = "mp4"
+        var note = ""
+        if (!mergedOk.isFile || !merged.isFile) {
+            val fetched = Fetcher(dir, item, Http.client,
+                { Http.text(it, item.referer, item.origin, item.userAgent) }
+            ) { done, bytes -> status("下載中", (done * 90).toInt(), bytes) }.fetch()
+            checkActive()
+            if (item.kind == MediaUrl.FILE) {
+                result = fetched.video.single()
+                extension = item.extension
+                Remuxer(checkActive) {}.verify(result)
+            } else {
+                val size = (fetched.video + fetched.audio).sumOf { it.length() }
+                requireSpace(size)
+                status("整理成 MP4", 90, size)
+                val remuxer = Remuxer(checkActive) { status("整理成 MP4", 90 + (it * 6).toInt()) }
+                try {
+                    note = remuxer.remux(fetched.video, fetched.audio, merged)
+                    mergedOk.writeText(note)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.error("整理", "無法整理成 MP4", e)
+                    merged.delete()
+                    // One plain stream with its own sound can still be saved as it is.
+                    if (fetched.audio.isNotEmpty() || fetched.video.size > 1)
+                        throw IOException("影片已下載，但手機無法合併這種格式：" + e.message, e)
+                    result = fetched.video.single()
+                    extension = if (fetched.fragmented) "mp4" else "ts"
+                    remuxer.verify(result)
+                    note = "無法整理成標準 MP4，已保留原始串流，快轉可能受限"
+                }
+                // Free the pieces before the copy to the download folder needs space.
+                if (result == merged) (fetched.video + fetched.audio).forEach { it.delete() }
+            }
+        } else note = mergedOk.readText()
+
+        requireSpace(result.length())
+        status("儲存到手機", 96, result.length())
+        val size = result.length()
+        val uri = VideoSaver.save(this, item, result, extension, checkActive) {
+            status("儲存到手機", 96 + (it * 3).toInt())
+        }
+        if (DownloadStore.get(item.id) == null) { // deleted at the very last moment
+            VideoSaver.delete(this, uri)
+            return
+        }
+        DownloadStore.patch(this, item.id) {
+            it.copy(state = State.DONE, progress = 100, message = note, bytes = size, uri = uri.toString())
+        }
+        Fetcher.deleteAll(dir, item.id)
+        AppLog.log("下載", "完成 " + Sizes.label(size) + " " + item.title)
+        notifications.notify(10_000 + (item.id % 100_000L).toInt(),
+            Notification.Builder(this, DONE_CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("下載完成").setContentText(item.title).setAutoCancel(true)
+                .setContentIntent(openApp()).build())
+    }
+
+    private fun requireSpace(need: Long) {
+        val free = StatFs(filesDir.absolutePath).availableBytes
+        if (free < need + 32L * 1024L * 1024L) throw IOException(
+            "手機儲存空間不足：還需要約 " + Sizes.label(need) + "，目前剩 " + Sizes.label(free))
+    }
+
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        this, 1, Intent(this, MainActivity::class.java).putExtra(MainActivity.OPEN_DOWNLOADS, true),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    private fun notification(items: List<DownloadRecord>): Notification {
+        val running = items.filter { it.state == State.RUNNING }
+        val waiting = items.count { it.state == State.QUEUED }
+        val percent = if (running.isEmpty()) 0 else running.sumOf { it.progress } / running.size
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(running.firstOrNull()?.title ?: "準備下載")
+            .setContentText("$percent%" + (if (running.size > 1) " · 同時下載 " + running.size + " 部" else "") +
+                (if (waiting > 0) " · 等待中 $waiting 部" else ""))
+            .setProgress(100, percent, percent == 0)
+            .setOnlyAlertOnce(true).setOngoing(true).setContentIntent(openApp()).build()
+    }
+
+    private fun pauseAll(reason: String) {
+        DownloadStore.items.value.filter { it.state == State.RUNNING || it.state == State.QUEUED }.forEach { item ->
+            DownloadStore.patch(this, item.id) { it.copy(state = State.PAUSED, message = reason) }
+        }
+    }
+
+    /** Android 15 limits background downloads to about 6 hours a day. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        pauseAll("系統限制背景下載時間，已暫停；請按「繼續」")
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        wakeLock?.takeIf { it.isHeld }?.release()
+        super.onDestroy()
+    }
+}

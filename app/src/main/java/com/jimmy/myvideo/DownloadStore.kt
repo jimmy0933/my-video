@@ -1,0 +1,113 @@
+package com.jimmy.myvideo
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.random.Random
+
+enum class State { QUEUED, RUNNING, PAUSED, FAILED, DONE }
+
+data class DownloadRecord(
+    val id: Long,
+    val title: String,
+    val label: String,
+    val kind: String,
+    val url: String,
+    val audioUrl: String = "",
+    val videoTrack: String = "",
+    val audioTrack: String = "",
+    val extension: String = "mp4",
+    val referer: String = "",
+    val origin: String = "",
+    val userAgent: String = "",
+    val pageUrl: String = "",
+    val folder: String = "",
+    val state: State = State.QUEUED,
+    /** What is happening now, or why it stopped. */
+    val message: String = "",
+    val progress: Int = 0,
+    val bytes: Long = 0L,
+    val uri: String = ""
+) {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("title", title).put("label", label)
+        .put("kind", kind).put("url", url).put("audioUrl", audioUrl).put("videoTrack", videoTrack)
+        .put("audioTrack", audioTrack).put("extension", extension).put("referer", referer)
+        .put("origin", origin).put("userAgent", userAgent).put("pageUrl", pageUrl).put("folder", folder)
+        .put("state", state.name).put("message", message).put("progress", progress)
+        .put("bytes", bytes).put("uri", uri)
+
+    companion object {
+        fun fromJson(j: JSONObject) = DownloadRecord(
+            j.getLong("id"), j.optString("title"), j.optString("label"), j.optString("kind"),
+            j.optString("url"), j.optString("audioUrl"), j.optString("videoTrack"),
+            j.optString("audioTrack"), j.optString("extension", "mp4"), j.optString("referer"),
+            j.optString("origin"), j.optString("userAgent"), j.optString("pageUrl"), j.optString("folder"),
+            State.entries.firstOrNull { it.name == j.optString("state") } ?: State.PAUSED,
+            j.optString("message"), j.optInt("progress"), j.optLong("bytes"), j.optString("uri")
+        )
+    }
+}
+
+/** The download list: in memory for the screens, saved on every change of state. */
+object DownloadStore {
+    private const val PREF = "downloads"
+    private const val KEY = "items"
+    private const val MAX = 300
+    private val flow = MutableStateFlow<List<DownloadRecord>>(emptyList())
+    val items: StateFlow<List<DownloadRecord>> = flow
+    private var loaded = false
+
+    @Synchronized
+    fun init(context: Context) {
+        if (loaded) return
+        loaded = true
+        val json = runCatching {
+            JSONArray(context.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, "[]"))
+        }.getOrDefault(JSONArray())
+        flow.value = (0 until json.length()).mapNotNull { i ->
+            runCatching { DownloadRecord.fromJson(json.getJSONObject(i)) }.getOrNull()
+        }.map {
+            // A new process has nothing running: these were cut off when Android ended the app.
+            if (it.state == State.RUNNING || it.state == State.QUEUED)
+                it.copy(state = State.PAUSED, message = "上次下載被中斷，請按「繼續」")
+            else it
+        }
+    }
+
+    private fun persist(context: Context) {
+        val array = JSONArray()
+        flow.value.forEach { array.put(it.toJson()) }
+        context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, array.toString()).apply()
+    }
+
+    @Synchronized
+    fun add(context: Context, choice: StreamChoice, pageUrl: String): DownloadRecord {
+        val item = DownloadRecord(
+            id = System.currentTimeMillis() * 1000 + Random.nextInt(1000),
+            title = choice.title, label = choice.label, kind = choice.kind, url = choice.url,
+            audioUrl = choice.audioUrl, videoTrack = choice.videoTrack, audioTrack = choice.audioTrack,
+            extension = choice.extension, referer = choice.referer, origin = choice.origin,
+            userAgent = choice.userAgent, pageUrl = pageUrl, folder = Settings.folder(context)
+        )
+        flow.value = (listOf(item) + flow.value).take(MAX)
+        persist(context)
+        return item
+    }
+
+    fun get(id: Long): DownloadRecord? = flow.value.firstOrNull { it.id == id }
+
+    /** [save] = false for frequent progress updates that need not survive a restart. */
+    @Synchronized
+    fun patch(context: Context, id: Long, save: Boolean = true, change: (DownloadRecord) -> DownloadRecord) {
+        flow.value = flow.value.map { if (it.id == id) change(it) else it }
+        if (save) persist(context)
+    }
+
+    @Synchronized
+    fun remove(context: Context, id: Long) {
+        flow.value = flow.value.filterNot { it.id == id }
+        persist(context)
+    }
+}

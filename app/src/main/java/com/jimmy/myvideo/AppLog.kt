@@ -1,0 +1,98 @@
+package com.jimmy.myvideo
+
+import android.content.Context
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Small on-device diagnostic log (Settings -> 診斷記錄). Kept private to the app,
+ * trimmed to a few hundred KB, and meant to be copied into a bug report.
+ */
+object AppLog {
+    private const val FILE = "app.log"
+    private const val MAX_BYTES = 200_000L
+    private val lock = Any()
+    private val format = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
+
+    @Volatile
+    private var appContext: Context? = null
+
+    fun init(context: Context) {
+        val first = appContext == null
+        appContext = context.applicationContext
+        if (first) {
+            logCrashes(context.applicationContext)
+            logLastExit(context.applicationContext)
+        }
+    }
+
+    /** Keep the reason of a crash in the log (written at once), then crash as usual. */
+    private fun logCrashes(context: Context) {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                write(context, SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date()) +
+                    " [當機] " + thread.name + "\n" + error.stackTraceToString().take(6_000) + "\n")
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    /** Why Android ended the previous run (low memory, not responding, crash...). */
+    private fun logLastExit(context: Context) {
+        if (android.os.Build.VERSION.SDK_INT < 30) return
+        writer.execute {
+            runCatching {
+                val manager = context.getSystemService(android.app.ActivityManager::class.java)
+                val last = manager.getHistoricalProcessExitReasons(null, 0, 1).firstOrNull()
+                if (last != null) log("啟動", "上次結束 原因=" + last.reason + " " +
+                    (last.description ?: "") + " 時間=" + Date(last.timestamp))
+            }
+        }
+    }
+
+    // Page scripts log taps/layout from WebView callbacks on the UI thread; file I/O there
+    // (and the occasional trim, which rewrites the whole file) caused touch jank. All writes
+    // go to one background thread, which keeps their order.
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "AppLog").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+    }
+
+    fun log(tag: String, message: String) {
+        val context = appContext ?: return
+        val at = System.currentTimeMillis()
+        // SimpleDateFormat is not thread-safe: format on the single writer thread only.
+        writer.execute { write(context, format.format(Date(at)) + " [" + tag + "] " + message + "\n") }
+    }
+
+    private fun write(context: Context, line: String) {
+        synchronized(lock) {
+            runCatching {
+                val file = File(context.filesDir, FILE)
+                if (file.length() > MAX_BYTES) {
+                    // Keep only the newest half.
+                    file.writeText(file.readText().takeLast((MAX_BYTES / 2).toInt()))
+                }
+                file.appendText(line)
+            }
+        }
+    }
+
+    fun error(tag: String, message: String, error: Throwable) {
+        log(
+            tag,
+            message + "：" + error.javaClass.simpleName + " " + (error.message ?: "") +
+                "\n" + error.stackTraceToString().lineSequence().take(14).joinToString("\n")
+        )
+    }
+
+    fun read(context: Context): String = synchronized(lock) {
+        runCatching { File(context.filesDir, FILE).readText() }.getOrDefault("")
+    }.ifBlank { "（目前沒有記錄）" }
+
+    fun clear(context: Context) {
+        synchronized(lock) { runCatching { File(context.filesDir, FILE).delete() } }
+    }
+}

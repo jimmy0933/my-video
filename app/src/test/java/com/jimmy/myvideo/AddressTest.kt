@@ -1,0 +1,51 @@
+package com.jimmy.myvideo
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class AddressTest {
+    @Test fun wordsAreGoogled() {
+        assertEquals("https://www.google.com/search?q=%E8%B2%93+%E5%BD%B1%E7%89%87", BrowserAddress.navigateInput(" 貓 影片 "))
+        assertEquals("https://www.google.com/search?q=3.14", BrowserAddress.navigateInput("3.14"))
+        assertEquals("https://www.google.com/search?q=what+is+a.b", BrowserAddress.navigateInput("what is a.b"))
+        assertTrue(BrowserAddress.googleSearch("a", true).endsWith("&tbm=vid"))
+    }
+
+    @Test fun addressesAreOpened() {
+        assertEquals("https://vimeo.com/1", BrowserAddress.navigateInput("vimeo.com/1"))
+        assertEquals("http://a.b/c?d=e|f", BrowserAddress.navigateInput("http://a.b/c?d=e|f"))
+        assertNull(BrowserAddress.navigateInput("javascript:alert(1)"))
+        assertNull(BrowserAddress.navigateInput("file:///sdcard/a"))
+        assertNull(BrowserAddress.navigateInput("  "))
+        assertFalse(BrowserAddress.isWebUrl("https://user@host/"))
+    }
+
+    @Test fun sharedLinkIsFound() =
+        assertEquals("https://a.com/v?x=1", BrowserAddress.firstLink("看這個 https://a.com/v?x=1 很好看"))
+
+    @Test fun mediaKinds() {
+        assertEquals("hls", MediaUrl.kind("https://a.com/x/master.m3u8?token=1"))
+        assertEquals("dash", MediaUrl.kind("https://a.com/x/manifest.mpd"))
+        assertEquals("file", MediaUrl.kind("https://a.com/movie_720p.mp4?e=1"))
+        assertEquals("hls", MediaUrl.kind("https://a.com/proxy?url=https%3A%2F%2Fb.com%2Fv.m3u8%3Fk%3D1"))
+        for (no in listOf("https://a.com/seg-1.ts", "https://a.com/seg-1.mp4", "https://a.com/init.mp4",
+            "https://a.com/chunk_12.webm", "https://a.com/a.m4s", "https://a.com/log?page=watch.mp4",
+            "blob:https://a.com/1", "https://a.com/poster.mp4.jpg", "https://a.com/"))
+            assertNull(no, MediaUrl.kind(no))
+        assertEquals("file", MediaUrl.kind("https://a.com/partners.mp4"))
+        assertEquals("hls", MediaUrl.kindOfMime("application/vnd.apple.mpegurl; charset=utf-8"))
+    }
+
+    @Test fun titles() {
+        assertEquals("a b c", VideoTitle.clean(" a/b\n: c. "))
+        assertEquals("好片", VideoTitle.choose(listOf("首頁", "", "好片"), "https://a.com/"))
+        assertEquals("a.com 影片", VideoTitle.choose(listOf("X"), "https://www.a.com/"))
+        assertTrue(VideoTitle.clean("😀".repeat(80)).let { it.length <= 78 && !it.last().isHighSurrogate() })
+    }
+
+    @Test fun adFilter() {
+        assertTrue(AdFilter.blocks("ads.doubleclick.net"))
+        assertFalse(AdFilter.blocks("notdoubleclick.net"))
+        assertFalse(AdFilter.blocks("example.com"))
+    }
+}

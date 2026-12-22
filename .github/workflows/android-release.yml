@@ -1,0 +1,178 @@
+name: Signed Android APK - latest only
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: my-video-release
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Install Android 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Test and compile debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug "-PbuildVersionCode=$GITHUB_RUN_NUMBER"
+
+      - name: Restore and verify signing key from Actions
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for key in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!key}" ]]; then
+              # Same fallback as my-player / novel-reader: still publish an installable APK.
+              echo "::warning::Missing $key in this repository's Actions Secrets. Signing with a temporary key; the next APK cannot update this one."
+              echo "TEMPORARY_KEY=1" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 --decode > "$RUNNER_TEMP/my-video.jks"
+          test -s "$RUNNER_TEMP/my-video.jks"
+          keytool -list -keystore "$RUNNER_TEMP/my-video.jks" \
+            -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/my-video.jks" >> "$GITHUB_ENV"
+
+      - name: Assemble and verify signed APK
+        shell: bash
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace :app:assembleRelease "-PbuildVersionCode=$GITHUB_RUN_NUMBER"
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -s "$APK"
+          # Check the actual installable archive, alignment and manifest.
+          unzip -t "$APK" | tail -n 2
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$APK" | tail -n 3
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --min-sdk-version 29 "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -E "^package:|^sdkVersion:|^targetSdkVersion:" "$RUNNER_TEMP/apk-badging.txt"
+          sha="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK" |
+            sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1)"
+          test -n "$sha"
+          echo "SIGNER_SHA256=$sha" >> "$GITHUB_ENV"
+          # Unique file name avoids stale cached bytes when updating latest.
+          apk_name="my-video-v${GITHUB_RUN_NUMBER}.apk"
+          cp "$APK" "$apk_name"
+          test "$(stat -c %s "$APK")" -eq "$(stat -c %s "$apk_name")"
+          cmp -s "$APK" "$apk_name"
+          apk_sha="$(sha256sum "$apk_name" | cut -d' ' -f1)"
+          echo "APK_NAME=$apk_name" >> "$GITHUB_ENV"
+          echo "APK_SHA256=$apk_sha" >> "$GITHUB_ENV"
+          echo "APK_BYTES=$(stat -c %s "$apk_name")" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-archive-not-for-installation
+          path: my-video-v*.apk
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Publish latest verified signed release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "Another commit superseded this build. Release skipped."
+            exit 0
+          fi
+
+          old_signer="$(gh release view latest --json body --jq .body 2>/dev/null |
+            sed -n 's/^Signer SHA256: //p' | head -n 1 || true)"
+          old_temporary="$(gh release view latest --json body --jq .body 2>/dev/null | grep -c '^TEMPORARY KEY' || true)"
+          if [[ -n "$old_signer" && "$old_signer" != "$SIGNER_SHA256" && "$old_temporary" == "0" ]]; then
+            echo "::error::Signing certificate differs from previous release. Keeping old APK."
+            exit 1
+          fi
+
+          # GitHub sometimes returns HTTP 500 while replacing an existing asset.
+          # Retry the release API operation without rebuilding the signed APK.
+          retry_gh() {
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if "$@"; then return 0; fi
+              if [[ "$attempt" -eq 5 ]]; then
+                echo "::error::GitHub Release operation failed after 5 attempts."
+                return 1
+              fi
+              sleep "$((attempt * 3))"
+            done
+          }
+
+          # Artifacts under Actions are ZIPs; the installable package is here.
+          notes="$(printf 'Install APK: %s\nFile bytes: %s\nSHA256: %s\nCommit: %s\nSigner SHA256: %s\nversionCode: %s\n' \
+            "$APK_NAME" "$APK_BYTES" "$APK_SHA256" "$GITHUB_SHA" "$SIGNER_SHA256" "$GITHUB_RUN_NUMBER")"
+          if [[ -n "${TEMPORARY_KEY:-}" ]]; then
+            notes+=$'\n\nTEMPORARY KEY: the four signing Secrets are not set, so uninstall this APK before installing a newer one.'
+          fi
+          if gh release view latest >/dev/null 2>&1; then
+            retry_gh gh release upload latest "$APK_NAME" --clobber
+            retry_gh gh release edit latest --target "$GITHUB_SHA" \
+              --title "myVideo 最新 APK" --notes "$notes"
+          else
+            retry_gh gh release create latest "$APK_NAME" \
+              --target "$GITHUB_SHA" --title "myVideo 最新 APK" \
+              --notes "$notes" --latest
+          fi
+
+          # Verify GitHub's stored APK bytes before removing prior release assets.
+          asset="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/latest" \
+            --jq ".assets[] | select(.name == \"$APK_NAME\") | [.id,.size,.digest] | @tsv")"
+          IFS=$'\t' read -r uploaded_id uploaded_size uploaded_digest <<< "$asset"
+          test -n "$uploaded_id"
+          test "$uploaded_size" = "$APK_BYTES"
+          test "$uploaded_digest" = "sha256:$APK_SHA256"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/latest" \
+            --jq ".assets[] | select(.name != \"$APK_NAME\") | .id" |
+          while IFS= read -r old_id; do
+            if [[ -n "$old_id" ]]; then
+              retry_gh gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old_id"
+            fi
+          done
+
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name != "latest") | .tag_name' |
+          while IFS= read -r tag; do
+            if [[ -n "$tag" ]]; then gh release delete "$tag" --yes --cleanup-tag; fi
+          done
+
+          echo "### Latest APK successfully published" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/latest" >> "$GITHUB_STEP_SUMMARY"

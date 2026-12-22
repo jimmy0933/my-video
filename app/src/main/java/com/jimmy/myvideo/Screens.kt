@@ -1,0 +1,300 @@
+package com.jimmy.myvideo
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.util.LruCache
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+private fun PageHeader(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        actions()
+    }
+}
+
+@Composable
+fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String) -> Unit) {
+    val context = LocalContext.current
+    var deleting by remember { mutableStateOf<DownloadRecord?>(null) }
+    BackHandler(onBack = onBack)
+    // Drop entries whose file was deleted in another app, so the list has no dead items.
+    LaunchedEffect(Unit) {
+        val gone = withContext(Dispatchers.IO) {
+            DownloadStore.items.value.filter { it.state == State.DONE && it.uri.isNotBlank() }.filter { item ->
+                runCatching { context.contentResolver.openFileDescriptor(Uri.parse(item.uri), "r")?.close() }
+                    .exceptionOrNull() is java.io.FileNotFoundException
+            }
+        }
+        gone.forEach { DownloadStore.remove(context, it.id) }
+    }
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        PageHeader("下載管理", onBack)
+        if (items.isEmpty()) Text(
+            "還沒有下載。播放網頁上的影片後，按影片右上角的綠色按鈕即可下載。",
+            color = Soft, modifier = Modifier.padding(20.dp))
+        LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(items, key = { it.id }) { item ->
+                val done = item.state == State.DONE
+                Row(
+                    Modifier.animateItem().fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel)
+                        .clickable(enabled = done || item.pageUrl.isNotBlank()) {
+                            if (done) onPlay(item) else onOpenPage(item.pageUrl)
+                        }.padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Thumbnail(item)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        val status = when (item.state) {
+                            State.QUEUED -> "等待中"
+                            State.RUNNING -> item.message + " " + item.progress + "%"
+                            State.PAUSED -> "已暫停 " + item.progress + "%"
+                            State.FAILED -> "失敗"
+                            State.DONE -> "完成"
+                        }
+                        Text(listOfNotNull(status, item.label, item.bytes.takeIf { it > 0 }?.let(Sizes::label))
+                            .joinToString(" · "), color = Soft, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall)
+                        if (item.state == State.RUNNING) LinearProgressIndicator(
+                            { item.progress / 100f }, Modifier.fillMaxWidth().padding(top = 4.dp))
+                        if (item.message.isNotBlank() && item.state != State.RUNNING) Text(
+                            item.message, color = if (done) Soft else Warm, maxLines = 4,
+                            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                    }
+                    when (item.state) {
+                        State.DONE -> IconButton({ share(context, item) }) { Icon(Icons.Default.Share, "分享", tint = Green) }
+                        State.PAUSED, State.FAILED -> IconButton({ DownloadService.start(context, item.id) }) {
+                            Icon(Icons.Default.PlayArrow, "繼續", tint = Green)
+                        }
+                        else -> IconButton({ DownloadService.pause(context, item.id) }) {
+                            Icon(AppIcons.Pause, "暫停", tint = Green)
+                        }
+                    }
+                    IconButton({ deleting = item }) { Icon(Icons.Default.Delete, "刪除", tint = Red) }
+                }
+            }
+        }
+    }
+    deleting?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(if (item.state == State.DONE) "刪除這部影片？" else "取消這個下載？") },
+            text = { Text(item.title) },
+            confirmButton = {
+                TextButton({ DownloadService.delete(context, item, true); deleting = null }) {
+                    Text(if (item.state == State.DONE) "刪除影片檔" else "刪除", color = Red)
+                }
+            },
+            dismissButton = {
+                if (item.state == State.DONE) TextButton({
+                    DownloadService.delete(context, item, false); deleting = null
+                }) { Text("只移除紀錄") }
+                TextButton({ deleting = null }) { Text("取消") }
+            }
+        )
+    }
+}
+
+private fun share(context: Context, item: DownloadRecord) {
+    val uri = Uri.parse(item.uri)
+    val send = Intent(Intent.ACTION_SEND).setType(context.contentResolver.getType(uri) ?: "video/*")
+        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    send.clipData = ClipData.newRawUri(null, uri)
+    context.startActivity(Intent.createChooser(send, "分享影片"))
+}
+
+private val thumbnails = LruCache<String, Bitmap>(60)
+
+@Composable
+private fun Thumbnail(item: DownloadRecord) {
+    val context = LocalContext.current
+    val picture by produceState(thumbnails.get(item.uri), item.uri) {
+        if (value == null && item.uri.isNotBlank()) value = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            runCatching {
+                retriever.setDataSource(context, Uri.parse(item.uri))
+                retriever.getScaledFrameAtTime(3_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
+            }.getOrNull().also { runCatching { retriever.release() } }?.also { thumbnails.put(item.uri, it) }
+        }
+    }
+    Box(Modifier.size(88.dp, 56.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black),
+        contentAlignment = Alignment.Center) {
+        picture?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            ?: Icon(AppIcons.Movie, null, tint = Soft)
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+fun PlayerScreen(item: DownloadRecord, onClose: () -> Unit, onExternal: () -> Unit) {
+    val context = LocalContext.current
+    var failed by remember { mutableStateOf(false) }
+    val player = remember(item.id) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(item.uri))
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    AppLog.error("播放", item.title, error)
+                    failed = true
+                }
+            })
+            prepare()
+            playWhenReady = true
+        }
+    }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(player, owner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) player.pause()
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            player.release()
+        }
+    }
+    BackHandler(onBack = onClose)
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        PageHeader(item.title.take(24), onClose) { TextButton(onExternal) { Text("其他播放器") } }
+        if (failed) Column(Modifier.padding(20.dp)) {
+            Text("內建播放器無法播放這部影片。", color = Warm)
+            TextButton(onExternal) { Text("用其他播放器開啟") }
+        } else AndroidView(
+            factory = { PlayerView(it).apply { keepScreenOn = true } },
+            update = { it.player = player }, modifier = Modifier.weight(1f).fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+fun PagesScreen(title: String, load: () -> List<SavedPage>, onBack: () -> Unit, onOpen: (String) -> Unit,
+                onRemove: (SavedPage) -> Unit, onClear: (() -> Unit)?) {
+    var pages by remember { mutableStateOf(load()) }
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        PageHeader(title, onBack) {
+            if (onClear != null && pages.isNotEmpty()) TextButton({ onClear(); pages = load() }) { Text("全部清除") }
+        }
+        if (pages.isEmpty()) Text("目前沒有內容。", color = Soft, modifier = Modifier.padding(20.dp))
+        LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(pages, key = { it.url }) { page ->
+                PageRow(page.title, page.url, { onOpen(page.url) }) { onRemove(page); pages = load() }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var folder by remember { mutableStateOf(Settings.folderLabel(context)) }
+    var adBlock by remember { mutableStateOf(browser.adBlock) }
+    BackHandler(onBack = onBack)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) scope.launch {
+            val problem = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    Settings.testFolder(context, uri)
+                }.exceptionOrNull()
+            }
+            if (problem == null) {
+                Settings.setFolder(context, uri)
+                folder = Settings.folderLabel(context)
+                message("之後的影片會存到：$folder")
+            } else message("無法使用這個資料夾：" + (problem.message ?: "沒有權限"))
+        }
+    }
+    Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState())) {
+        PageHeader("設定", onBack)
+        @Composable
+        fun section(title: String, content: @Composable ColumnScope.() -> Unit) = Column(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
+                .clip(RoundedCornerShape(12.dp)).background(Panel).padding(16.dp)
+        ) {
+            Text(title, fontWeight = FontWeight.Bold)
+            content()
+        }
+        section("下載位置") {
+            Text(folder, color = Soft)
+            Row {
+                TextButton({ picker.launch(null) }) { Text("選擇資料夾") }
+                TextButton({ Settings.setFolder(context, null); folder = Settings.folderLabel(context) }) { Text("恢復預設") }
+            }
+        }
+        section("廣告阻擋") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("攔截常見廣告網域。網站不能正常播放時可以關閉。", Modifier.weight(1f), color = Soft)
+                Switch(adBlock, { adBlock = it; browser.setAdBlocking(it) })
+            }
+        }
+        section("瀏覽資料") {
+            Text("清除 Cookie（會登出網站）、快取與瀏覽紀錄。書籤和下載的影片不受影響。", color = Soft)
+            TextButton({ browser.clearData(); message("已清除瀏覽資料") }) { Text("清除", color = Red) }
+        }
+        section("診斷記錄") {
+            Text("下載有問題時，可以複製記錄回報。", color = Soft)
+            TextButton({
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("myVideo", AppLog.read(context)))
+                message("已複製診斷記錄")
+            }) { Text("複製記錄") }
+        }
+        section("支援範圍") {
+            Text("可下載網頁上的 MP4／WebM 檔案，以及未加密的 HLS（M3U8）和 DASH（MPD）影片。" +
+                "不支援 YouTube、DRM 或加密影片，以及直播。請只下載您有權保存的內容。", color = Soft)
+            val version = remember {
+                runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+            }
+            Text("版本 $version", color = Soft, modifier = Modifier.padding(top = 8.dp))
+        }
+    }
+}

@@ -1,0 +1,291 @@
+package com.jimmy.myvideo
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import okhttp3.OkHttpClient
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+
+/** Files on disk, in playing order. [audio] is empty when the sound is inside [video]. */
+data class Fetched(val video: List<File>, val audio: List<File>, val fragmented: Boolean)
+
+/**
+ * Gets the media of one download into [dir]. Everything can be continued later: files by
+ * HTTP Range, streams by the number of pieces already written.
+ */
+class Fetcher(
+    private val dir: File,
+    private val item: DownloadRecord,
+    private val client: OkHttpClient,
+    private val readText: (String) -> String,
+    /** 0..1 done, bytes so far. */
+    private val onProgress: (Double, Long) -> Unit
+) {
+    private fun file(suffix: String) = File(dir, item.id.toString() + "." + suffix)
+    private val stateFile = file("state")
+
+    private data class Job(val file: File, val segment: Segment, val single: Boolean)
+
+    suspend fun fetch(): Fetched {
+        dir.mkdirs()
+        if (item.kind == MediaUrl.FILE) {
+            val target = file("v0")
+            downloadFile(item.url, target) { done, total ->
+                onProgress(if (total > 0) done.toDouble() / total else 0.0, done)
+            }
+            return Fetched(listOf(target), emptyList(), true)
+        }
+        val video: List<Part>
+        val audio: List<Part>
+        var singleVideo = false
+        var singleAudio = false
+        if (item.kind == MediaUrl.DASH) {
+            val info = Dash.parse(readText(item.url), item.url)
+            val v = info.videos.firstOrNull { it.id == item.videoTrack } ?: info.videos.first()
+            val a = info.tracks.firstOrNull { !it.video && it.id == item.audioTrack } ?: info.bestAudio
+            video = listOf(v.part)
+            audio = listOfNotNull(a?.part)
+            singleVideo = v.singleFile
+            singleAudio = a?.singleFile == true
+        } else {
+            video = Hls.parts(readText(item.url), item.url)
+            audio = if (item.audioUrl.isBlank()) emptyList()
+                else Hls.parts(readText(item.audioUrl), item.audioUrl)
+        }
+        val videoFiles = video.indices.map { file("v$it") }
+        val audioFiles = audio.indices.map { file("a$it") }
+        val jobs = video.flatMapIndexed { i, p -> p.segments.map { Job(videoFiles[i], it, singleVideo) } } +
+            audio.flatMapIndexed { i, p -> p.segments.map { Job(audioFiles[i], it, singleAudio) } }
+        pieces(jobs)
+        return Fetched(videoFiles, audioFiles, video.first().fragmented)
+    }
+
+    private suspend fun pieces(jobs: List<Job>) = coroutineScope {
+        // Where the last run stopped: pieces written, and the length of the file being written.
+        val signature = item.kind + jobs.size + "/" + jobs.map { it.file.name }.distinct().size
+        val saved = runCatching { JSONObject(stateFile.readText()) }.getOrNull()
+            ?.takeIf { it.optString("signature") == signature }
+        var done = (saved?.optInt("done") ?: 0).coerceIn(0, jobs.size)
+        if (done > 0) {
+            val last = jobs[done - 1].file
+            val length = saved!!.optLong("length")
+            if (last.length() < length || jobs.take(done).any { !it.file.isFile }) done = 0
+            else RandomAccessFile(last, "rw").use { it.setLength(length) }
+        }
+        if (done < jobs.size && (done == 0 || jobs[done].file != jobs[done - 1].file)) jobs[done].file.delete()
+        val before = jobs.take(done).map { it.file }.toSet()
+        jobs.drop(done).map { it.file }.distinct().filter { it !in before }.forEach { it.delete() }
+
+        var bytes = jobs.map { it.file }.distinct().sumOf { it.length() }
+        var reported = 0L
+        val ahead = ArrayDeque<Pair<File, Deferred<Unit>>>()
+        var next = done
+        fun save() = stateFile.writeText(JSONObject().put("signature", signature).put("done", done)
+            .put("length", if (done > 0) jobs[done - 1].file.length() else 0L).toString())
+
+        try {
+            while (done < jobs.size) {
+                currentCoroutineContext().ensureActive()
+                val job = jobs[done]
+                if (job.single) {
+                    // A whole track in one file can be gigabytes: continue it by Range instead.
+                    val part = File(dir, job.file.name + ".single")
+                    downloadFile(job.segment.url, part) { have, total ->
+                        onProgress((done + if (total > 0) have.toDouble() / total else 0.0) / jobs.size, bytes + have)
+                    }
+                    job.file.delete()
+                    if (!part.renameTo(job.file)) throw IOException("無法儲存暫存檔")
+                    bytes += job.file.length()
+                    done++
+                    next = done
+                    save()
+                    continue
+                }
+                // Fetch a few pieces ahead at once, but always write them in order.
+                while (ahead.size < PARALLEL && next < jobs.size && !jobs[next].single) {
+                    val piece = file("piece" + next % (PARALLEL + 1))
+                    val segment = jobs[next].segment
+                    ahead += piece to async(Dispatchers.IO) { downloadPiece(segment, piece) }
+                    next++
+                }
+                val (piece, work) = ahead.removeFirst()
+                try {
+                    work.await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw IOException("第 " + (done + 1) + "/" + jobs.size + " 段下載失敗：" + e.message, e)
+                }
+                append(piece, job.file)
+                bytes += piece.length()
+                piece.delete()
+                done++
+                val now = System.nanoTime() / 1_000_000L
+                if (now - reported > 400L || done == jobs.size) {
+                    reported = now
+                    save()
+                    onProgress(done.toDouble() / jobs.size, bytes)
+                }
+            }
+        } finally {
+            ahead.forEach { it.second.cancel() }
+        }
+    }
+
+    /** Adds a piece to the end; ID3 tags in front of raw AAC pieces would break the sound. */
+    private fun append(piece: File, target: File) {
+        piece.inputStream().buffered().use { input ->
+            input.mark(16)
+            val head = ByteArray(10)
+            val n = input.read(head)
+            input.reset()
+            if (n == 10 && head[0] == 'I'.code.toByte() && head[1] == 'D'.code.toByte() && head[2] == '3'.code.toByte()) {
+                var skip = 10L + ((head[6].toLong() and 0x7f) shl 21) + ((head[7].toLong() and 0x7f) shl 14) +
+                    ((head[8].toLong() and 0x7f) shl 7) + (head[9].toLong() and 0x7f)
+                while (skip > 0) skip -= input.skip(skip).also { if (it <= 0) return }
+            }
+            FileOutputStream(target, true).use { input.copyTo(it, 65536) }
+        }
+    }
+
+    private suspend fun downloadPiece(segment: Segment, target: File) {
+        var failure: IOException? = null
+        for (attempt in 0 until 4) {
+            if (attempt > 0) delay(attempt * 1500L)
+            try {
+                val request = Http.request(segment.url, item.referer, item.origin, item.userAgent)
+                if (segment.length >= 0)
+                    request.header("Range", "bytes=" + segment.offset + "-" + (segment.offset + segment.length - 1))
+                client.newCall(request.build()).execute().use { response ->
+                    if (!response.isSuccessful) throw HttpStatusException(response.code)
+                    val body = response.body ?: throw IOException("空白片段")
+                    val input = body.byteStream()
+                    if (segment.length >= 0 && response.code == 200) {
+                        // The server ignored Range and sent everything from the start.
+                        var skip = segment.offset
+                        while (skip > 0) skip -= input.skip(skip).also { if (it <= 0) throw IOException("片段不完整") }
+                    }
+                    var left = if (segment.length >= 0) segment.length else Long.MAX_VALUE
+                    FileOutputStream(target).use { output ->
+                        val buffer = ByteArray(65536)
+                        while (left > 0) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+                            if (n < 0) break
+                            output.write(buffer, 0, n)
+                            left -= n
+                        }
+                    }
+                    if (segment.length >= 0 && left > 0) throw IOException("片段不完整")
+                    if (target.length() == 0L) throw IOException("空白片段")
+                }
+                return
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                failure = e
+                if ((e as? HttpStatusException)?.permanent == true || isDiskFull(e)) break
+            }
+        }
+        throw failure ?: IOException("無法下載")
+    }
+
+    /** One complete file, continued with Range; survives servers that only send chunks. */
+    private suspend fun downloadFile(url: String, target: File, report: (Long, Long) -> Unit) {
+        val complete = File(target.path + ".ok")
+        if (complete.isFile && target.isFile) return
+        var drops = 0
+        var restarted = false
+        var lastSize = -1L
+        var reported = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            var have = target.length()
+            try {
+                val request = Http.request(url, item.referer, item.origin, item.userAgent)
+                    .header("Range", "bytes=$have-")
+                    // Compressed replies have no usable length or positions.
+                    .header("Accept-Encoding", "identity").build()
+                val finished = client.newCall(request).execute().use { response ->
+                    if (response.code == 416) {
+                        val total = response.header("Content-Range")?.substringAfter("*/", "")?.toLongOrNull()
+                        if (have > 0 && total == have) return@use true
+                        if (restarted) throw HttpStatusException(416)
+                        restarted = true
+                        target.delete()
+                        return@use false
+                    }
+                    if (!response.isSuccessful) throw HttpStatusException(response.code)
+                    val mime = response.header("Content-Type").orEmpty()
+                    if (mime.contains("text/html", true) || mime.contains("json", true))
+                        throw FatalException("網站回傳網頁而不是影片，連結可能已過期；請回到網頁重新播放再試")
+                    val body = response.body ?: throw IOException("空白內容")
+                    val total: Long
+                    if (response.code == 206) {
+                        val range = Http.contentRange(response.header("Content-Range"))
+                        if (range == null || range.first != have) throw FatalException("伺服器的續傳位置不一致")
+                        total = range.second
+                    } else {
+                        have = 0L
+                        total = body.contentLength()
+                    }
+                    FileOutputStream(target, response.code == 206).use { output ->
+                        val input = body.byteStream()
+                        val buffer = ByteArray(131072)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            output.write(buffer, 0, n)
+                            have += n
+                            val now = System.nanoTime() / 1_000_000L
+                            if (now - reported > 400L) {
+                                reported = now
+                                report(have, total)
+                            }
+                        }
+                    }
+                    if (total > 0) have >= total else true
+                }
+                if (finished) {
+                    if (target.length() < 1024L) throw FatalException("下載到的內容不是完整影片")
+                    complete.writeText("")
+                    report(target.length(), target.length())
+                    return
+                }
+                if (target.length() == lastSize) throw IOException("伺服器沒有送出更多資料")
+                lastSize = target.length()
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (e is FatalException || isDiskFull(e) || (e as? HttpStatusException)?.permanent == true) throw e
+                // Progress since the last drop means the connection is just unstable.
+                if (target.length() > lastSize) drops = 0
+                lastSize = target.length()
+                if (++drops > 5) throw e
+                delay(drops * 2000L)
+            }
+        }
+    }
+
+    private class FatalException(message: String) : IOException(message)
+
+    companion object {
+        private const val PARALLEL = 4
+
+        fun isDiskFull(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(5).any {
+            it.message.orEmpty().contains("ENOSPC") || it.message.orEmpty().contains("No space left", true)
+        }
+
+        fun deleteAll(dir: File, id: Long) {
+            dir.listFiles { f -> f.name.startsWith("$id.") }?.forEach { it.delete() }
+        }
+    }
+}

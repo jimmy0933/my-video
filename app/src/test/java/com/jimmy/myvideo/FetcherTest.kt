@@ -1,0 +1,125 @@
+package com.jimmy.myvideo
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.random.Random
+
+/** The download engine against a real local web server. */
+class FetcherTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val server = MockWebServer()
+    private val hits = ConcurrentLinkedQueue<String>()
+    private val base get() = server.url("/").toString().removeSuffix("/")
+    private val movie = Random(1).nextBytes(900_000)
+    private fun piece(i: Int) = Random(i).nextBytes(10_000 + i)
+    @Volatile private var broken = false
+
+    private fun reply(code: Int, data: ByteArray = ByteArray(0), type: String = "video/mp4") =
+        MockResponse().setResponseCode(code).setHeader("Content-Type", type).setBody(Buffer().write(data))
+
+    private fun answer(x: RecordedRequest): MockResponse {
+        val path = x.path!!
+        val range = x.getHeader("Range")
+        hits += path + " " + (range ?: "")
+        val from = range?.removePrefix("bytes=")?.substringBefore('-')?.toInt() ?: 0
+        return when {
+            x.getHeader("Referer") != "https://site.test/watch" -> reply(403)
+            path == "/html.mp4" -> reply(200, "<html>".toByteArray(), "text/html")
+            path == "/movie.mp4" -> if (from >= movie.size)
+                reply(416).setHeader("Content-Range", "bytes */" + movie.size)
+            else {
+                // Sends at most 300 kB per answer, like some video servers do.
+                val to = minOf(movie.size, from + 300_000)
+                reply(206, movie.copyOfRange(from, to)).setHeader("Content-Range", "bytes $from-${to - 1}/${movie.size}")
+            }
+            path == "/norange.mp4" -> reply(200, movie)
+            path == "/list.m3u8" -> reply(200, ("#EXTM3U\n" + (0 until 12).joinToString("") {
+                (if (it == 8) "#EXT-X-DISCONTINUITY\n" else "") + "#EXTINF:2,\np$it.ts\n" } + "#EXT-X-ENDLIST").toByteArray())
+            path.startsWith("/p") -> {
+                val i = path.removePrefix("/p").removeSuffix(".ts").toInt()
+                if (broken && i >= 5) reply(404) else reply(200, piece(i))
+            }
+            else -> reply(404)
+        }
+    }
+
+    @Before fun start() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = answer(request)
+        }
+        server.start()
+    }
+
+    @After fun stop() = server.shutdown()
+
+    private fun fetch(kind: String, path: String, progress: (Double, Long) -> Unit = { _, _ -> }): Fetched {
+        val item = DownloadRecord(7, "t", "", kind, base + path, referer = "https://site.test/watch")
+        return runBlocking {
+            Fetcher(folder.root, item, OkHttpClient(),
+                { Http.text(it, item.referer, "", "") }, progress).fetch()
+        }
+    }
+
+    @Test fun fileInChunks() {
+        assertArrayEquals(movie, fetch("file", "/movie.mp4").video.single().readBytes())
+        assertEquals(3, hits.size)
+    }
+
+    @Test fun fileContinuesWhereItStopped() {
+        File(folder.root, "7.v0").writeBytes(movie.copyOf(650_000))
+        assertArrayEquals(movie, fetch("file", "/movie.mp4").video.single().readBytes())
+        assertEquals(listOf("/movie.mp4 bytes=650000-"), hits.toList())
+    }
+
+    @Test fun fileWithoutRangeSupportStartsAgain() {
+        File(folder.root, "7.v0").writeBytes(ByteArray(1000))
+        assertArrayEquals(movie, fetch("file", "/norange.mp4").video.single().readBytes())
+    }
+
+    @Test fun webPageIsNotAVideo() {
+        val e = assertThrows(IOException::class.java) { fetch("file", "/html.mp4") }
+        assertTrue(e.message!!.contains("網頁"))
+    }
+
+    @Test fun streamKeepsOrderAndParts() {
+        val done = fetch("hls", "/list.m3u8")
+        assertArrayEquals((0 until 8).map(::piece).reduce { a, b -> a + b }, done.video[0].readBytes())
+        assertArrayEquals((8 until 12).map(::piece).reduce { a, b -> a + b }, done.video[1].readBytes())
+        assertFalse(done.fragmented)
+        assertTrue(folder.root.list()!!.none { it.contains("piece") })
+    }
+
+    @Test fun streamContinuesAfterFailure() {
+        broken = true
+        val e = assertThrows(IOException::class.java) { fetch("hls", "/list.m3u8") }
+        assertTrue(e.message!!.contains("404"))
+        broken = false
+        hits.clear()
+        val done = fetch("hls", "/list.m3u8")
+        assertArrayEquals((0 until 12).map(::piece).reduce { a, b -> a + b }, done.video[0].readBytes() + done.video[1].readBytes())
+        assertFalse("already downloaded pieces are kept", hits.any { it.startsWith("/p0.ts") })
+    }
+
+    @Test fun pausedStreamContinues() {
+        assertThrows(CancellationException::class.java) {
+            fetch("hls", "/list.m3u8") { d, _ -> if (d > 0) throw CancellationException("pause") }
+        }
+        val done = fetch("hls", "/list.m3u8")
+        assertArrayEquals((0 until 12).map(::piece).reduce { a, b -> a + b }, done.video[0].readBytes() + done.video[1].readBytes())
+    }
+}

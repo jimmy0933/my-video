@@ -1,0 +1,48 @@
+# myVideo 📥
+
+用 Google 搜尋、開啟影片網站，播放影片時按影片右上角的綠色按鈕就能下載的 Android App（Kotlin + Jetpack Compose）。
+技術架構、儲存庫配置與發佈流程沿用 [myX（my-download）](https://github.com/jimmy0933/my-download)，兩個 App 可以同時安裝。
+
+## 功能
+
+- 首頁與網址列可直接輸入關鍵字用 Google 搜尋（可選「只找影片」），或輸入任何網址
+- 多分頁瀏覽、書籤、瀏覽紀錄、常見廣告網域阻擋（預設開啟，可在設定關閉）
+- **播放中的影片右上角有下載按鈕**：支援一般頁面、嵌入式播放器（跨網域 iframe）與網頁全螢幕
+- 選擇畫質：顯示解析度、格式、長度與大小；同頁有多部影片時，依長度辨識正在播放的那一部
+- 下載管理：背景下載（同時 2 部）、暫停、續傳、內建播放器、分享、刪除
+- HLS／DASH 影像與聲音自動合併成可快轉的 MP4，不重新編碼
+- 可自選下載資料夾，預設 `Movies/MyVideo`
+- 其他 App 分享網址到 myVideo 會直接開啟
+
+## 支援範圍
+
+| 可以下載 | 不支援 |
+| --- | --- |
+| MP4／WebM／MOV 檔案 | YouTube |
+| 未加密 HLS（M3U8），含獨立音軌、BYTERANGE、DISCONTINUITY | 加密 HLS（AES-128、SAMPLE-AES）、DRM |
+| 未加密 DASH（MPD，MP4 編碼、單一 Period） | 直播 |
+
+不繞過登入、付費、DRM 或網站的存取限制。請只下載您有權保存的內容。
+
+## 建置與發佈
+
+JDK 17、Android SDK 35、Gradle 8.11.1；最低 Android 10（API 29）。
+
+```bash
+gradle :app:testDebugUnitTest :app:assembleDebug
+```
+
+推送 `main` 後，GitHub Actions 會測試、簽章、驗證 APK，並更新唯一的 [`latest` Release](../../releases/latest)。
+
+簽章需要在 **Settings → Secrets and variables → Actions** 設定 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、
+`KEY_ALIAS`、`KEY_PASSWORD`（可使用與 myX 相同的一組）。未設定時仍會發佈可安裝的 APK，但使用臨時金鑰，
+之後更新必須先解除安裝。
+
+## 程式結構
+
+| 檔案 | 用途 |
+| --- | --- |
+| `PageScript.kt` | 在每個 frame 觀察已播放的影片位置與串流來源，不改動頁面內容 |
+| `BrowserTab.kt` | WebView 分頁、攔截媒體請求與其標頭 |
+| `MediaUrl.kt`、`Hls.kt`、`Dash.kt`、`Resolver.kt` | 辨識來源、解析播放清單、列出畫質 |
+| `Fetcher.kt`、`Remuxer.kt`、`VideoSaver.kt`、`DownloadService.kt` | 續傳下載、合併 MP4、儲存 |

@@ -1,0 +1,397 @@
+package com.jimmy.myvideo
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.os.Message
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/** One browser tab: its WebView (created when first shown) and what was seen on its page. */
+class BrowserTab(
+    private val browser: Browser, startUrl: String, startTitle: String, val openedBy: BrowserTab? = null
+) {
+    companion object { private val ids = AtomicLong() }
+
+    val id = ids.incrementAndGet()
+    var url by mutableStateOf(startUrl)
+    var title by mutableStateOf(startTitle)
+    var progress by mutableIntStateOf(100)
+    var canBack by mutableStateOf(false)
+    var canForward by mutableStateOf(false)
+    var videos by mutableStateOf(PageVideos(0f, emptyList()))
+    /** Number of playlists / files seen; drives the general download button. */
+    var sourceCount by mutableIntStateOf(0)
+    var webView by mutableStateOf<WebView?>(null)
+        private set
+    var lastShown = 0L
+
+    private val sources = ConcurrentHashMap<String, MediaSource>()
+    private val activity get() = browser.activity
+
+    val isHome get() = url == BrowserAddress.HOME
+
+    fun load(address: String) {
+        url = address
+        if (address == BrowserAddress.HOME) {
+            title = "新分頁"
+            forget()
+            release()
+        } else (webView ?: create()).loadUrl(address)
+    }
+
+    /** Make sure there is a live page to show. */
+    fun wake() {
+        lastShown = System.currentTimeMillis()
+        if (webView == null && !isHome) create().loadUrl(url)
+    }
+
+    fun release() {
+        val view = webView ?: return
+        webView = null
+        videos = PageVideos(0f, emptyList())
+        canBack = false
+        canForward = false
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.stopLoading()
+        view.destroy()
+    }
+
+    private fun forget() {
+        sources.clear()
+        sourceCount = 0
+        videos = PageVideos(0f, emptyList())
+    }
+
+    private fun remember(source: MediaSource) {
+        val old = sources[source.url]
+        // The real request knows the exact headers; the page script only knows the frame.
+        if (old != null && old.referer.isNotBlank() && source.origin.isBlank() && old.origin.isNotBlank()) return
+        if (sources.size > 300) sources.values.sortedBy { it.seenAt }.take(100).forEach { sources.remove(it.url) }
+        sources[source.url] = if (old != null) source.copy(kind = source.kind, seenAt = old.seenAt) else source
+        val count = sources.size
+        activity.runOnUiThread { sourceCount = count }
+    }
+
+    private fun add(address: String, kind: String, frame: String, agent: String, headers: Map<String, String>?) {
+        fun header(name: String) = headers?.entries?.firstOrNull { it.key.equals(name, true) }?.value.orEmpty()
+        remember(MediaSource(
+            clean(address), kind,
+            referer = header("Referer").ifBlank { frame },
+            origin = header("Origin"), userAgent = agent, seenAt = System.currentTimeMillis()
+        ))
+    }
+
+    /** Facebook / Instagram ask for slices of a file through the address itself. */
+    private fun clean(address: String) =
+        address.replace(Regex("(?<=[?&])(bytestart|byteend)=\\d+&?"), "").trimEnd('&', '?')
+
+    private fun onMessage(text: String) {
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return
+        when (json.optString("t")) {
+            "videos" -> videos = PageScript.decodeVideos(json)
+            "media" -> {
+                val address = json.optString("url")
+                val kind = json.optString("kind")
+                if (BrowserAddress.isWebUrl(address) && kind in setOf(MediaUrl.FILE, MediaUrl.HLS, MediaUrl.DASH) &&
+                    !sources.containsKey(clean(address)))
+                    add(address, kind, json.optString("frame"), webView?.settings?.userAgentString.orEmpty(), null)
+            }
+        }
+    }
+
+    /** Collects everything known about [video] (null = whatever is on this page). */
+    fun detect(video: PageVideo?, done: (DetectRequest) -> Unit) {
+        val view = webView ?: return
+        val page = url
+        val agent = view.settings.userAgentString
+        view.evaluateJavascript(PageScript.DETAILS) { raw ->
+            val json = runCatching { JSONObject(JSONArray("[$raw]").getString(0)) }.getOrDefault(JSONObject())
+            fun list(name: String) = json.optJSONArray(name).let { a ->
+                (0 until (a?.length() ?: 0)).map { a!!.optString(it) }
+            }
+            val playing = video?.url.orEmpty()
+            val all = LinkedHashMap<String, MediaSource>()
+            sources.values.forEach { all[it.url] = it }
+            fun more(address: String, frame: String) {
+                val cleaned = clean(address)
+                if (cleaned.isNotBlank() && cleaned !in all) all[cleaned] = MediaSource(
+                    cleaned, MediaUrl.kind(cleaned) ?: MediaUrl.FILE, frame, "", agent)
+            }
+            if (playing.isNotBlank()) more(playing, video!!.frameUrl)
+            list("urls").filter { MediaUrl.kind(it) != null }.forEach { more(it, page) }
+            done(DetectRequest(
+                VideoTitle.choose(list("titles") + listOf(title, video?.frameTitle.orEmpty()), page),
+                page, all.values.toList(), clean(playing), video?.seconds ?: 0.0, video?.frameUrl.orEmpty()
+            ))
+        }
+    }
+
+    private inner class Bridge {
+        @JavascriptInterface
+        fun postMessage(text: String) { activity.runOnUiThread { onMessage(text) } }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun create(): WebView {
+        val view = WebView(activity)
+        webView = view
+        view.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        view.setBackgroundColor(android.graphics.Color.WHITE)
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = false
+            allowContentAccess = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            // Many players give pages marked as "embedded in an app" a reduced version.
+            userAgentString = userAgentString.replace("; wv", "").replace(Regex("Version/\\S+ "), "")
+        }
+        val agent = view.settings.userAgentString
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(view, PageScript.BRIDGE, setOf("*")) { _, message, _, _, _ ->
+                message.data?.let(::onMessage)
+            }
+        } else view.addJavascriptInterface(Bridge(), PageScript.BRIDGE)
+        val everyFrame = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        if (everyFrame) WebViewCompat.addDocumentStartJavaScript(view, PageScript.WATCH, setOf("*"))
+        else AppLog.log("瀏覽器", "WebView 版本較舊，無法偵測嵌入式播放器的位置")
+
+        view.setDownloadListener { address, _, _, mime, _ ->
+            val kind = MediaUrl.kindOfMime(mime.orEmpty()) ?: MediaUrl.kind(address)
+            if (kind != null) {
+                add(address, kind, url, agent, null)
+                browser.detect(this, null)
+            } else browser.message("這不是影片檔，myVideo 只下載影片")
+        }
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val address = request.url.toString()
+                if (browser.adBlock && !request.isForMainFrame && AdFilter.blocks(request.url.host))
+                    return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                if (request.method == "GET" && !request.isForMainFrame)
+                    MediaUrl.kind(address)?.let { add(address, it, "", agent, request.requestHeaders) }
+                return null
+            }
+
+            override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                val scheme = request.url.scheme?.lowercase()
+                // intent://, market:// ... would leave the app; ads use them without asking.
+                if (scheme != "http" && scheme != "https") return scheme != "about" && scheme != "blob" && scheme != "data"
+                return request.isForMainFrame && browser.adBlock && AdFilter.blocks(request.url.host)
+            }
+
+            override fun onPageStarted(v: WebView, address: String, favicon: Bitmap?) {
+                forget()
+                if (address != "about:blank") url = address
+            }
+
+            override fun doUpdateVisitedHistory(v: WebView, address: String, isReload: Boolean) {
+                if (BrowserAddress.isWebUrl(address)) url = address
+                canBack = v.canGoBack()
+                canForward = v.canGoForward()
+                browser.saveTabs()
+            }
+
+            override fun onPageFinished(v: WebView, address: String) {
+                if (!everyFrame) v.evaluateJavascript(PageScript.WATCH, null)
+                canBack = v.canGoBack()
+                canForward = v.canGoForward()
+                v.title?.takeIf { it.isNotBlank() }?.let { title = it }
+                BrowserStore.visit(activity, address, title)
+                browser.saveTabs()
+            }
+
+            override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
+                AppLog.log("瀏覽器", "網頁程序結束 當機=" + detail.didCrash())
+                browser.leaveFullscreen()
+                release()
+                browser.message("網頁占用過多記憶體已關閉，請重新整理")
+                return true
+            }
+        }
+        view.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(v: WebView, value: Int) {
+                progress = value
+                if (!everyFrame && value > 30) v.evaluateJavascript(PageScript.WATCH, null)
+            }
+
+            override fun onReceivedTitle(v: WebView, value: String?) {
+                if (!value.isNullOrBlank()) title = value
+            }
+
+            override fun onShowCustomView(v: View, callback: CustomViewCallback) =
+                browser.enterFullscreen(this@BrowserTab, v, callback)
+
+            override fun onHideCustomView() = browser.leaveFullscreen()
+
+            override fun onCreateWindow(v: WebView, isDialog: Boolean, isUserGesture: Boolean, result: Message): Boolean {
+                if (!isUserGesture) return false
+                val transport = result.obj as? WebView.WebViewTransport ?: return false
+                transport.webView = browser.openFrom(this@BrowserTab).create()
+                result.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView) = browser.close(this@BrowserTab)
+        }
+        return view
+    }
+}
+
+data class Fullscreen(val tab: BrowserTab, val view: View, val callback: WebChromeClient.CustomViewCallback)
+
+/** All tabs. Lives as long as the activity. */
+class Browser(val activity: ComponentActivity) {
+    companion object {
+        private const val MAX_TABS = 20
+        private const val MAX_LIVE = 4
+    }
+
+    val tabs = mutableStateListOf<BrowserTab>()
+    var active by mutableStateOf<BrowserTab?>(null)
+        private set
+    var fullscreen by mutableStateOf<Fullscreen?>(null)
+        private set
+    @Volatile var adBlock = Settings.adBlock(activity)
+
+    var onDetect: (DetectRequest) -> Unit = {}
+    var onMessage: (String) -> Unit = {}
+
+    fun message(text: String) = onMessage(text)
+
+    init {
+        BrowserStore.tabs(activity).take(MAX_TABS).forEach { tabs += BrowserTab(this, it.url, it.title) }
+        if (tabs.isEmpty()) tabs += BrowserTab(this, BrowserAddress.HOME, "新分頁")
+        select(tabs.getOrElse(BrowserStore.activeTab(activity)) { tabs.first() })
+    }
+
+    fun saveTabs() = BrowserStore.saveTabs(
+        activity, tabs.map { SavedPage(it.url, it.title) }, tabs.indexOf(active).coerceAtLeast(0))
+
+    fun select(tab: BrowserTab) {
+        leaveFullscreen()
+        active?.takeIf { it != tab }?.webView?.onPause()
+        active = tab
+        tab.wake()
+        tab.webView?.onResume()
+        // Old pages are dropped from memory and loaded again when they are shown.
+        tabs.filter { it.webView != null && it != tab }.sortedByDescending { it.lastShown }
+            .drop(MAX_LIVE - 1).forEach { it.release() }
+        saveTabs()
+    }
+
+    private fun insert(tab: BrowserTab) {
+        while (tabs.size >= MAX_TABS) {
+            val oldest = tabs.filter { it != active }.minByOrNull { it.lastShown } ?: break
+            tabs.remove(oldest)
+            oldest.release()
+        }
+        tabs.add(tabs.indexOf(active) + 1, tab)
+        select(tab)
+    }
+
+    fun open(address: String = BrowserAddress.HOME) =
+        insert(BrowserTab(this, address, BrowserAddress.displayName(address)))
+
+    /** A window the page itself opened. Its address follows from the page. */
+    fun openFrom(parent: BrowserTab): BrowserTab =
+        BrowserTab(this, BrowserAddress.HOME, "新分頁", parent).also { tab ->
+            // Shown once the WebView is attached to the request that opened it.
+            activity.window.decorView.post { insert(tab) }
+        }
+
+    fun close(tab: BrowserTab) {
+        val index = tabs.indexOf(tab)
+        if (index < 0) return
+        if (fullscreen?.tab == tab) leaveFullscreen()
+        tabs.remove(tab)
+        tab.release()
+        if (tabs.isEmpty()) tabs += BrowserTab(this, BrowserAddress.HOME, "新分頁")
+        if (active == tab) {
+            active = null
+            select(tab.openedBy?.takeIf { it in tabs } ?: tabs[(index - 1).coerceAtLeast(0)])
+        } else saveTabs()
+    }
+
+    /** True when Back did something inside the browser. */
+    fun back(): Boolean {
+        val tab = active ?: return false
+        when {
+            fullscreen != null -> leaveFullscreen()
+            tab.webView?.canGoBack() == true -> tab.webView?.goBack()
+            tab.openedBy != null && tab.openedBy in tabs -> close(tab)
+            !tab.isHome -> {
+                tab.load(BrowserAddress.HOME)
+                saveTabs()
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    fun detect(tab: BrowserTab, video: PageVideo?) = tab.detect(video) { onDetect(it) }
+
+    fun enterFullscreen(tab: BrowserTab, view: View, callback: WebChromeClient.CustomViewCallback) {
+        if (fullscreen != null || tab != active) callback.onCustomViewHidden()
+        else fullscreen = Fullscreen(tab, view, callback)
+    }
+
+    fun leaveFullscreen() {
+        val current = fullscreen ?: return
+        fullscreen = null
+        (current.view.parent as? ViewGroup)?.removeView(current.view)
+        current.callback.onCustomViewHidden()
+    }
+
+    fun setAdBlocking(on: Boolean) {
+        adBlock = on
+        Settings.setAdBlock(activity, on)
+    }
+
+    fun pause() { active?.webView?.onPause() }
+    fun resume() { active?.webView?.onResume() }
+
+    fun clearData() {
+        CookieManager.getInstance().removeAllCookies(null)
+        android.webkit.WebStorage.getInstance().deleteAllData()
+        tabs.firstNotNullOfOrNull { it.webView }?.clearCache(true)
+        BrowserStore.clearHistory(activity)
+    }
+
+    fun destroy() {
+        leaveFullscreen()
+        tabs.forEach { it.release() }
+    }
+}
