@@ -14,6 +14,7 @@ android {
         targetSdk = 35
         versionCode = providers.gradleProperty("buildVersionCode").orNull?.toIntOrNull() ?: 1
         versionName = "1.0.$versionCode"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     // The keystore is never committed. CI restores it from Actions Secrets; without it the
@@ -66,4 +67,8 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     // Android's org.json APIs are stubs in local JVM tests.
     testImplementation("org.json:json:20240303")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core-ktx:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

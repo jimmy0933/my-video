@@ -92,6 +92,11 @@ b.m4s
             choice("https://a/hi", 720, 100.0)), request)
         assertEquals(listOf("https://a/hi", "https://a/lo", "https://a/ad"), r.map { it.url })
         assertEquals(listOf(true, true, false), r.map { it.playing })
+        // Another video of the same length must not be put before the file that is playing.
+        val file = choice("https://b/x.mp4", 0, 0.0)
+        val e = Resolver.rank(listOf(choice("https://a/hi", 720, 100.0), file), request.copy(playingUrl = file.url))
+        assertEquals(listOf(true, false), e.map { it.playing })
+        assertEquals(file.url, e.first().url)
         assertEquals(720, Resolver.heightIn("https://a.com/1/movie_720p.mp4"))
         assertEquals(480, Resolver.heightIn("https://a.com/vid/854x480/x.mp4"))
         assertEquals(0, Resolver.heightIn("https://a.com/12345720.mp4"))

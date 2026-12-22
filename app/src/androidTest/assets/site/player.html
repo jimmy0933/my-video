@@ -1,0 +1,3 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>TS stream</title><body style="margin:0">
+<video id=v muted playsinline controls style="width:100%"></video><script src=hls.min.js></script>
+<script>var h=new Hls();h.loadSource('ts/master.m3u8');h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,()=>v.play());</script>

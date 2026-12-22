@@ -103,14 +103,17 @@ object Resolver {
     }
 
     fun rank(found: List<StreamChoice>, request: DetectRequest): List<StreamChoice> {
-        val exact = found.map { it.copy(playing = it.url == request.playingUrl) }
-        val marked = if (exact.any { it.playing }) exact.map {
-            it.copy(playing = it.playing || (it.height > 0 && sameLength(it.seconds, request.playingSeconds)))
-        } else found.map { it.copy(playing = sameLength(it.seconds, request.playingSeconds)) }
+        fun exact(it: StreamChoice) = request.playingUrl.isNotBlank() && it.url == request.playingUrl
+        val known = found.firstOrNull(::exact)
+        val marked = found.map {
+            // The element's own address is certain; the same length only suggests another quality.
+            it.copy(playing = exact(it) || (sameLength(it.seconds, request.playingSeconds) &&
+                (known == null || BrowserAddress.host(it.url) == BrowserAddress.host(known.url))))
+        }
         // Only one thing on the page: no need to tell videos apart.
         val single = marked.map { it.seconds to BrowserAddress.host(it.url) }.distinct().size == 1
         return marked.map { if (single) it.copy(playing = true) else it }.sortedWith(
-            compareByDescending<StreamChoice> { it.playing }
+            compareByDescending<StreamChoice> { exact(it) }.thenByDescending { it.playing }
                 .thenByDescending { it.height }.thenByDescending { it.sizeBytes }
         )
     }

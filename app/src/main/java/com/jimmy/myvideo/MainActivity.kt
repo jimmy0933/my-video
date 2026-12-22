@@ -42,7 +42,8 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     companion object { const val OPEN_DOWNLOADS = "open_downloads" }
 
-    private lateinit var browser: Browser
+    internal lateinit var browser: Browser
+        private set
     private var page by mutableStateOf(Page.BROWSER)
 
     override fun onCreate(savedInstanceState: Bundle?) {

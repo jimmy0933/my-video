@@ -1,0 +1,176 @@
+package com.jimmy.myvideo
+
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Real WebView, real download service, real MediaMuxer, against a small site on the device. */
+@RunWith(AndroidJUnit4::class)
+class DeviceTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val assets = InstrumentationRegistry.getInstrumentation().context.assets
+    private val site = MockWebServer()
+    private val player = MockWebServer() // another origin, for the embedded player
+
+    @Before fun start() {
+        for (server in listOf(site, player)) {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path!!.substringBefore('?')
+                    val data = runCatching { assets.open("site$path").readBytes() }.getOrNull()
+                        ?: return MockResponse().setResponseCode(404)
+                    val reply = MockResponse().setHeader("Access-Control-Allow-Origin", "*").setHeader("Accept-Ranges", "bytes")
+                        .setHeader("Content-Type", when (path.substringAfterLast('.')) {
+                            "html" -> "text/html"
+                            "js" -> "text/javascript"
+                            "m3u8" -> "application/vnd.apple.mpegurl"
+                            "mpd" -> "application/dash+xml"
+                            "ts" -> "video/mp2t"
+                            else -> "video/mp4"
+                        })
+                    val range = request.getHeader("Range")?.let { Regex("bytes=(\\d+)-(\\d*)").find(it) }
+                        ?: return reply.setBody(Buffer().write(data))
+                    val from = range.groupValues[1].toInt()
+                    if (from >= data.size) return reply.setResponseCode(416).setHeader("Content-Range", "bytes */" + data.size)
+                    val to = minOf(range.groupValues[2].toIntOrNull() ?: Int.MAX_VALUE, data.size - 1)
+                    return reply.setResponseCode(206).setHeader("Content-Range", "bytes $from-$to/${data.size}")
+                        .setBody(Buffer().write(data, from, to - from + 1))
+                }
+            }
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+        }
+    }
+
+    @After fun stop() { site.shutdown(); player.shutdown() }
+
+    private fun url(path: String) = "http://127.0.0.1:" + site.port + path
+
+    private fun <T : Any> waitFor(what: String, seconds: Int = 120, get: () -> T?): T {
+        val end = System.currentTimeMillis() + seconds * 1000L
+        while (System.currentTimeMillis() < end) {
+            get()?.let { return it }
+            Thread.sleep(250)
+        }
+        throw AssertionError("沒有等到：$what\n" + AppLog.read(context).takeLast(3000))
+    }
+
+    /** Kept in the app's files for looking at the result by hand. */
+    private fun screenshot(name: String) {
+        Thread.sleep(1500)
+        val picture = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot() ?: return
+        java.io.File(context.filesDir, "$name.png").outputStream().use {
+            picture.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+    private fun resolve(kind: String, path: String): StreamChoice = runBlocking {
+        val result = Resolver.resolve(DetectRequest("測試", url("/"), listOf(MediaSource(url(path), kind, referer = url("/")))))
+        assertTrue(result.failures.toString(), result.choices.isNotEmpty())
+        result.choices.first()
+    }
+
+    /** Downloads, then checks that the saved file has picture, sound and the right length. */
+    private fun download(choice: StreamChoice, seconds: IntRange): DownloadRecord {
+        DownloadStore.init(context)
+        val id = DownloadStore.add(context, choice, url("/")).id
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.start(context, id) }
+        val done = waitFor("下載完成") {
+            DownloadStore.get(id)!!.takeIf { it.state == State.DONE || it.state == State.FAILED }
+        }
+        assertEquals(done.message + "\n" + AppLog.read(context).takeLast(3000), State.DONE, done.state)
+        val uri = Uri.parse(done.uri)
+        val extractor = MediaExtractor()
+        extractor.setDataSource(context, uri, null)
+        val types = (0 until extractor.trackCount).map { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!! }
+        extractor.release()
+        assertEquals(types.toString(), listOf("audio", "video"), types.map { it.substringBefore('/') }.sorted())
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(context, uri)
+        val length = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toInt() / 1000
+        assertTrue("length $length", length in seconds)
+        assertNotNull(retriever.getFrameAtTime(((seconds.first - 1) * 1_000_000L), MediaMetadataRetriever.OPTION_CLOSEST))
+        retriever.release()
+        assertTrue(DownloadService.tempDir(context).list().orEmpty().none { it.startsWith("$id.") })
+        DownloadService.delete(context, done, true)
+        return done
+    }
+
+    @Test fun plainFile() {
+        val choice = resolve("file", "/movie_180p.mp4")
+        assertTrue(choice.sizeBytes > 50_000)
+        download(choice, 8..9)
+    }
+
+    @Test fun hlsTransportStream() {
+        val choice = resolve("hls", "/ts/master.m3u8")
+        assertEquals("180P", choice.label)
+        download(choice, 8..9)
+    }
+
+    @Test fun hlsWithSeparateSound() {
+        val choice = resolve("hls", "/fmp4/master.m3u8")
+        assertTrue(choice.audioUrl.isNotBlank())
+        download(choice, 8..9)
+    }
+
+    @Test fun dash() { download(resolve("dash", "/dash/m.mpd"), 8..9) }
+
+    /** 3 s film + 3 s advertisement in another size + 6 s film. */
+    @Test fun discontinuityWithAdvertisement() {
+        assertTrue(download(resolve("hls", "/disc/d.m3u8"), 8..9).message.contains("略過 1 段"))
+    }
+
+    @Test fun webPageVideosAreFoundAndDownloaded() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var browser: Browser
+            scenario.onActivity {
+                browser = it.browser
+                browser.open(url("/index.html#" + player.port))
+            }
+            val tab = browser.active!!
+            val direct = waitFor("一般影片") { tab.videos.videos.firstOrNull { it.url.endsWith("/movie_180p.mp4") && it.seconds > 1 } }
+            fun detect(video: PageVideo): Resolver.Result {
+                var request: DetectRequest? = null
+                scenario.onActivity { tab.detect(video) { r -> request = r } }
+                return runBlocking { Resolver.resolve(waitFor("偵測") { request }) }
+            }
+            screenshot("buttons")
+            scenario.onActivity { browser.detect(tab, direct) }
+            Thread.sleep(4000)
+            screenshot("picker")
+            val first = detect(direct).choices.first()
+            assertEquals("測試影片 頁面", first.title)
+            assertEquals(direct.url, first.url)
+            assertTrue(first.playing)
+
+            assumeTrue("needs a current WebView", androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT))
+            val embedded = waitFor("嵌入式播放器") { tab.videos.videos.firstOrNull { it.id.startsWith("f0-") && it.seconds > 1 } }
+            assertEquals(10f, embedded.left, 1f)
+            assertEquals(300f, embedded.width, 1f)
+            assertTrue(embedded.top < direct.top)
+            val stream = detect(embedded).choices.first()
+            assertEquals("hls", stream.kind)
+            assertTrue(stream.playing)
+            // The player's server must be told about the player's page, not the page around it.
+            assertTrue(stream.referer, stream.referer.startsWith("http://127.0.0.1:" + player.port))
+            download(stream, 8..9)
+        }
+    }
+}
