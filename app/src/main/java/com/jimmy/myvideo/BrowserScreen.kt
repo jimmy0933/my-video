@@ -83,7 +83,7 @@ fun BrowserScreen(browser: Browser, running: Int, openPage: (Page) -> Unit) {
     if (showTabs) TabsSheet(browser) { showTabs = false }
 }
 
-/** A download button on every started video, and a general one when a video cannot be located. */
+/** A download button on every video, played or not, and a general one when a video cannot be located. */
 @Composable
 private fun BoxScope.VideoButtons(tab: BrowserTab, width: Int, height: Int, onDownload: (PageVideo?) -> Unit) {
     val density = LocalDensity.current
@@ -104,7 +104,7 @@ private fun BoxScope.VideoButtons(tab: BrowserTab, width: Int, height: Int, onDo
             DownloadButton(Modifier.offset { IntOffset(x, y) }) { onDownload(video) }
         }
     }
-    if (page.videos.isEmpty() && tab.sourceCount > 0) Row(
+    if (page.videos.isEmpty() && (tab.sourceCount > 0 || page.player)) Row(
         Modifier.align(Alignment.BottomEnd).padding(16.dp).shadow(8.dp, CircleShape).clip(CircleShape)
             .background(Color(0xF216181C)).border(1.dp, PanelHigh, CircleShape)
             .clickable { onDownload(null) }.padding(horizontal = 16.dp, vertical = 12.dp),

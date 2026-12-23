@@ -51,6 +51,19 @@ object AdFilter {
     fun allowed(host: String, allowedSites: Set<String>) = site(host) in allowedSites
 }
 
+/** Which new windows may come to the front by themselves; all others only when the user asks. */
+object PopupFilter {
+    // Sign-in windows have to keep working.
+    const val SIGN_IN = """(^|\.)(accounts\.google\.com|appleid\.apple\.com|facebook\.com|access\.line\.me|login\.microsoftonline\.com|login\.live\.com|api\.twitter\.com|x\.com|discord\.com|github\.com)$"""
+    private val signIn = Regex(SIGN_IN)
+    private val search = Regex("""(^|\.)(google\.[a-z.]{2,6}|bing\.com|duckduckgo\.com|search\.yahoo\.com)$""")
+
+    fun allows(opener: String, target: String): Boolean =
+        AdFilter.site(opener) == AdFilter.site(target) || signIn.containsMatchIn(target) || search.containsMatchIn(opener)
+
+    fun isSignIn(host: String) = signIn.containsMatchIn(host)
+}
+
 /** Runs in every frame: hides the empty boxes ads leave behind and stops pop-up windows. */
 object AdScript {
     private const val HIDE = "ins.adsbygoogle,[id^=\"google_ads_\"],[id^=\"div-gpt-ad\"],[id^=\"taboola-\"]," +
@@ -84,8 +97,7 @@ object AdScript {
   if (!hide()) document.addEventListener('readystatechange', hide, { once: true });
 
   if (!$blockPopups) return;
-  // Sign-in windows have to keep working.
-  var signIn = /(^|\.)(accounts\.google\.com|appleid\.apple\.com|facebook\.com|access\.line\.me|login\.microsoftonline\.com|login\.live\.com|api\.twitter\.com|x\.com|discord\.com|github\.com)$/;
+  var signIn = /${PopupFilter.SIGN_IN}/;
   function stop(address) {
     var u;
     try { u = new URL(address, document.baseURI); } catch (e) { return false; }

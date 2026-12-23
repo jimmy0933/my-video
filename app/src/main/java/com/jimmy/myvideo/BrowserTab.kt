@@ -23,12 +23,18 @@ import androidx.compose.runtime.setValue
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+import kotlin.coroutines.resume
 
 /** One browser tab: its WebView (created when first shown) and what was seen on its page. */
 class BrowserTab(
@@ -55,6 +61,13 @@ class BrowserTab(
     /** Host of the page in the address bar; read by the request thread. */
     @Volatile private var pageHost = ""
     private var adScript: ScriptHandler? = null
+    /** Opened by a page and not shown yet: first its real address has to be known. */
+    var waiting = false
+    /** Signing in moves between sites by itself; other pop-ups have no reason to. */
+    private var signingIn = false
+    private var lastWindowAt = 0L
+
+    private fun guardsPopups() = browser.adBlock && browser.popupBlock && !AdFilter.allowed(pageHost.ifEmpty { opener }, browser.adSites)
     private val opener: String = openedBy?.pageHost.orEmpty()
 
     private fun isAd(host: String?): Boolean {
@@ -86,6 +99,20 @@ class BrowserTab(
     fun wake() {
         lastShown = System.currentTimeMillis()
         if (webView == null && !isHome) create().loadUrl(url)
+    }
+
+    private var shownAt = 0L
+
+    /** May this window, opened by [openedBy], come to the front with [address]? */
+    fun mayShow(address: String): Boolean {
+        val host = android.net.Uri.parse(address).host.orEmpty()
+        signingIn = signingIn || PopupFilter.isSignIn(host)
+        return signingIn || (PopupFilter.allows(opener, host) && !(browser.adBlock && AdFilter.site(opener) != AdFilter.site(host) && AdFilter.blocks(host)))
+    }
+
+    fun shown() {
+        waiting = false
+        shownAt = System.currentTimeMillis()
     }
 
     fun release() {
@@ -141,7 +168,10 @@ class BrowserTab(
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return
         when (json.optString("t")) {
             "videos" -> videos = PageScript.decodeVideos(json)
-            "popup" -> json.optString("url").takeIf(BrowserAddress::isWebUrl)?.let { if (browser.active == this) browser.onPopup(it) }
+            "popup" -> json.optString("url").takeIf(BrowserAddress::isWebUrl)?.let {
+                lastWindowAt = System.currentTimeMillis()
+                if (browser.active == this) browser.onPopup(it)
+            }
             "media" -> {
                 val address = json.optString("url")
                 val kind = json.optString("kind")
@@ -152,9 +182,44 @@ class BrowserTab(
         }
     }
 
-    /** Collects everything known about [video] (null = whatever is on this page). */
-    fun detect(video: PageVideo?, done: (DetectRequest) -> Unit) {
-        val view = webView ?: return
+    /**
+     * Finds the addresses of [video] (null = whatever is on this page). A player that was never
+     * started may not have one yet; it is then started silently for a moment. [force] does that
+     * even though some addresses are known.
+     */
+    fun detect(video: PageVideo?, force: Boolean = false, done: (DetectRequest) -> Unit): Job = activity.lifecycleScope.launch {
+        val view = webView ?: return@launch
+        val unknown = video != null && !video.started && video.url.isBlank() && video.seconds == 0.0
+        val first = collect(video)
+        if (isYouTube(first.pageUrl) || isYouTube(first.frameUrl) || !(force || unknown || first.sources.isEmpty())) {
+            done(first)
+            return@launch
+        }
+        val before = sources.keys.toSet()
+        fun current() = if (video != null) videos.videos.firstOrNull { it.id == video.id } else videos.videos.firstOrNull { it.playing }
+        view.evaluateJavascript(PageScript.begin(video?.id.orEmpty()), null)
+        try {
+            for (i in 1..40) {
+                delay(250)
+                if (webView !== view) return@launch
+                val now = current()
+                if (now?.url?.isNotBlank() == true || (now != null && now.seconds > 0 && sources.isNotEmpty())) break
+                // The player is somewhere it cannot be seen: wait a little for its second request.
+                if (now == null && i > 12 && sources.keys.any { it !in before }) break
+            }
+            delay(500)
+            done(collect(current() ?: video).copy(started = true))
+        } finally {
+            if (webView === view) view.evaluateJavascript(PageScript.END, null)
+        }
+    }
+
+    private suspend fun collect(video: PageVideo?): DetectRequest = suspendCancellableCoroutine { next ->
+        collect(video) { if (next.isActive) next.resume(it) }
+    }
+
+    private fun collect(video: PageVideo?, done: (DetectRequest) -> Unit) {
+        val view = webView ?: return done(DetectRequest(title, url, emptyList()))
         val page = url
         val agent = view.settings.userAgentString
         view.evaluateJavascript(PageScript.DETAILS) { raw ->
@@ -251,10 +316,23 @@ class BrowserTab(
                 val scheme = request.url.scheme?.lowercase()
                 // intent://, market:// ... would leave the app; ads use them without asking.
                 if (scheme != "http" && scheme != "https") return scheme != "about" && scheme != "blob" && scheme != "data"
-                if (!request.isForMainFrame || !isAd(request.url.host)) return false
+                if (!request.isForMainFrame) return false
+                val host = request.url.host.orEmpty()
+                if (waiting) return if (browser.decide(this@BrowserTab, address = request.url.toString(), final = false)) false else true
+                // Shown as a window of the same site, then moving on to another one without a tap.
+                if (openedBy != null && !v.canGoBack() && !signingIn && !request.hasGesture() && guardsPopups() &&
+                    System.currentTimeMillis() - shownAt < 15_000 && !PopupFilter.allows(opener, host)) {
+                    v.post { browser.close(this@BrowserTab) }
+                    browser.onPopup(request.url.toString())
+                    return true
+                }
+                // The other trick: the page opens itself in a new window and turns into the ad here.
+                if (System.currentTimeMillis() - lastWindowAt < 1000 && guardsPopups() && !PopupFilter.allows(pageHost, host)) {
+                    browser.onPopup(request.url.toString())
+                    return true
+                }
+                if (!isAd(host)) return false
                 AppLog.log("廣告", "已阻擋 " + request.url.host)
-                // A window that was only opened for an ad goes away again.
-                if (openedBy != null && !v.canGoBack() && pageHost.isEmpty()) v.post { browser.close(this@BrowserTab) }
                 browser.message("已阻擋廣告網頁：" + request.url.host)
                 return true
             }
@@ -264,6 +342,8 @@ class BrowserTab(
                 if (address != "about:blank") {
                     url = address
                     pageHost = android.net.Uri.parse(address).host.orEmpty()
+                    // Known after redirects, so an ad behind a link of the same site is seen too.
+                    if (waiting) browser.decide(this@BrowserTab, address, final = true)
                 }
             }
 
@@ -279,7 +359,7 @@ class BrowserTab(
                 canBack = v.canGoBack()
                 canForward = v.canGoForward()
                 v.title?.takeIf { it.isNotBlank() }?.let { title = it }
-                BrowserStore.visit(activity, address, title)
+                if (!waiting && webView === v && BrowserAddress.isWebUrl(address)) BrowserStore.visit(activity, address, title)
                 browser.saveTabs()
             }
 
@@ -309,7 +389,8 @@ class BrowserTab(
             override fun onCreateWindow(v: WebView, isDialog: Boolean, isUserGesture: Boolean, result: Message): Boolean {
                 if (!isUserGesture) return false
                 val transport = result.obj as? WebView.WebViewTransport ?: return false
-                transport.webView = browser.openFrom(this@BrowserTab).create()
+                lastWindowAt = System.currentTimeMillis()
+                transport.webView = browser.openFrom(this@BrowserTab, hold = guardsPopups()).create()
                 result.sendToTarget()
                 return true
             }
@@ -342,6 +423,8 @@ class Browser(val activity: ComponentActivity) {
     var adSites by mutableStateOf(Settings.adSites(activity))
         private set
 
+    /** Looking for the video has begun; onDetect follows. */
+    var onSearch: (DetectRequest) -> Unit = {}
     var onDetect: (DetectRequest) -> Unit = {}
     var onMessage: (String) -> Unit = {}
     /** A pop-up window was stopped; the user may still want it. */
@@ -387,14 +470,45 @@ class Browser(val activity: ComponentActivity) {
     fun open(address: String = BrowserAddress.HOME) =
         insert(BrowserTab(this, address, BrowserAddress.displayName(address)))
 
+    /** Windows pages asked for that are not shown (yet). */
+    private val held = mutableListOf<BrowserTab>()
+
+    private fun drop(tab: BrowserTab) {
+        held.remove(tab)
+        // Not from inside the WebView's own callback.
+        activity.window.decorView.post { tab.release() }
+    }
+
     /** A window the page itself opened. Its address follows from the page. */
-    fun openFrom(parent: BrowserTab): BrowserTab =
+    fun openFrom(parent: BrowserTab, hold: Boolean): BrowserTab =
         BrowserTab(this, BrowserAddress.HOME, "新分頁", parent).also { tab ->
+            if (hold) {
+                tab.waiting = true
+                while (held.size >= 3) drop(held.first())
+                held += tab
             // Shown once the WebView is attached to the request that opened it.
-            activity.window.decorView.post { insert(tab) }
+            } else activity.window.decorView.post { insert(tab) }
         }
 
+    /** False = the held window goes to another site: it is dropped and only offered to the user. */
+    fun decide(tab: BrowserTab, address: String, final: Boolean): Boolean {
+        if (tab !in held) return false
+        if (tab.mayShow(address)) {
+            if (final) {
+                held.remove(tab)
+                tab.shown()
+                activity.window.decorView.post { insert(tab) }
+            }
+            return true
+        }
+        AppLog.log("廣告", "已擋新視窗 " + BrowserAddress.host(address))
+        drop(tab)
+        if (tab.openedBy == active) onPopup(address)
+        return false
+    }
+
     fun close(tab: BrowserTab) {
+        if (tab in held) return drop(tab)
         val index = tabs.indexOf(tab)
         if (index < 0) return
         if (fullscreen?.tab == tab) leaveFullscreen()
@@ -423,7 +537,19 @@ class Browser(val activity: ComponentActivity) {
         return true
     }
 
-    fun detect(tab: BrowserTab, video: PageVideo?) = tab.detect(video) { onDetect(it) }
+    private var search: Job? = null
+    private var searched: Pair<BrowserTab, PageVideo?>? = null
+
+    fun detect(tab: BrowserTab, video: PageVideo?, force: Boolean = false) {
+        search?.cancel()
+        searched = tab to video
+        onSearch(DetectRequest(tab.title, tab.url, emptyList()))
+        search = tab.detect(video, force) { onDetect(it) }
+    }
+
+    /** Once more, this time by really starting the player. */
+    fun detectByPlaying() { searched?.let { (tab, video) -> detect(tab, video, true) } }
+    fun cancelDetect() { search?.cancel() }
 
     fun enterFullscreen(tab: BrowserTab, view: View, callback: WebChromeClient.CustomViewCallback) {
         if (fullscreen != null || tab != active) callback.onCustomViewHidden()
@@ -477,6 +603,7 @@ class Browser(val activity: ComponentActivity) {
 
     fun destroy() {
         leaveFullscreen()
+        held.forEach { it.release() }
         tabs.forEach { it.release() }
     }
 }

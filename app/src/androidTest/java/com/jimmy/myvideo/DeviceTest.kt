@@ -33,6 +33,8 @@ class DeviceTest {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.path!!.substringBefore('?')
+                    if (path == "/go") return MockResponse().setResponseCode(302)
+                        .setHeader("Location", java.net.URLDecoder.decode(request.path!!.substringAfter('?'), "UTF-8"))
                     val data = runCatching { assets.open("site$path").readBytes() }.getOrNull()
                         ?: return MockResponse().setResponseCode(404)
                     val reply = MockResponse().setHeader("Access-Control-Allow-Origin", "*").setHeader("Accept-Ranges", "bytes")
@@ -214,6 +216,79 @@ class DeviceTest {
             waitFor("恢復阻擋") { state().takeIf { it.startsWith("blocked") } }
             scenario.onActivity { it.page = Page.SETTINGS }
             screenshot("settings")
+        }
+    }
+
+    @Test fun videosAreFoundWithoutPlayingThem() {
+        org.junit.Assume.assumeTrue(androidx.webkit.WebViewFeature.isFeatureSupported(
+            androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var browser: Browser
+            scenario.onActivity {
+                browser = it.browser
+                browser.open(url("/idle.html#" + player.port))
+            }
+            val tab = browser.active!!
+            val videos = waitFor("兩部影片") { tab.videos.videos.takeIf { it.size == 2 } }
+            assertTrue(videos.none { it.started || it.playing })
+            screenshot("idle")
+            fun detect(video: PageVideo): Resolver.Result {
+                var request: DetectRequest? = null
+                scenario.onActivity { tab.detect(video) { r -> request = r } }
+                return runBlocking { Resolver.resolve(waitFor("偵測", 30) { request }) }
+            }
+            val file = detect(videos.first { !it.id.startsWith("f") }).choices.first()
+            assertTrue(file.url, file.playing && file.url.endsWith("/movie_180p.mp4"))
+            assertTrue("not started for a known address", tab.videos.videos.none { it.started })
+            // The address of this one only exists after its own play button was pressed.
+            val stream = detect(videos.first { it.id.startsWith("f") }).choices.first()
+            assertEquals("hls", stream.kind)
+            assertTrue(stream.playing)
+            waitFor("停下來", 10) { tab.videos.videos.takeIf { v -> v.none { it.playing } } }
+            download(stream, 8..9)
+        }
+    }
+
+    @Test fun newWindowsOfOtherSitesStayAway() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var browser: Browser
+            scenario.onActivity {
+                browser = it.browser
+                browser.setAdBlocking(true)
+                browser.setPopupBlocking(true)
+                browser.allowAds("127.0.0.1", false)
+                browser.open(url("/popups.html"))
+            }
+            val tab = browser.active!!
+            val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+            fun tap(id: String) {
+                var place: String? = null
+                val at = IntArray(2)
+                scenario.onActivity {
+                    tab.webView!!.getLocationOnScreen(at)
+                    tab.webView!!.evaluateJavascript("(function(){var r=document.getElementById('$id').getBoundingClientRect()," +
+                        "d=devicePixelRatio;return Math.round((r.left+50)*d)+' '+Math.round((r.top+30)*d)})()") { place = it }
+                }
+                val (x, y) = waitFor("位置") { place }.trim('"').split(' ').map { it.toInt() }
+                automation.executeShellCommand("input tap ${at[0] + x} ${at[1] + y}").close()
+            }
+            waitFor("頁面") { tab.takeIf { it.title == "彈出視窗" && it.progress == 100 } }
+            Thread.sleep(1500)
+            val offered = java.util.Collections.synchronizedList(mutableListOf<String>())
+            scenario.onActivity { val show = browser.onPopup; browser.onPopup = { offered += it; show(it) } }
+            val tabs = browser.tabs.size
+            for ((n, id) in listOf("cover", "blank", "go").withIndex()) {
+                tap(id)
+                waitFor("已擋 $id", 30) { offered.takeIf { it.size > n } }
+                if (n == 0) screenshot("popup")
+                Thread.sleep(1500)
+                assertEquals(id, tabs, browser.tabs.size)
+                assertEquals(id, tab, browser.active)
+                assertTrue(offered.toString(), offered.size == n + 1 && offered.last().startsWith("http://localhost:"))
+            }
+            tap("own")
+            waitFor("同站的新分頁", 30) { browser.active?.takeIf { it != tab && it.url.endsWith("/index.html") } }
+            assertEquals(tabs + 1, browser.tabs.size)
         }
     }
 }

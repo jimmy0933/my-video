@@ -48,7 +48,9 @@ data class DetectRequest(
     val playingUrl: String = "",
     val playingSeconds: Double = 0.0,
     /** Page inside the embedded player, if the video is in one. */
-    val frameUrl: String = ""
+    val frameUrl: String = "",
+    /** The player has already been started to get these sources. */
+    val started: Boolean = false
 )
 
 object Resolver {

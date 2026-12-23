@@ -274,7 +274,7 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
                 Switch(on, change, enabled = enabled)
             }
             option("阻擋廣告", "攔截廣告與追蹤網域，並隱藏廣告空白區塊。", browser.adBlock) { browser.setAdBlocking(it) }
-            option("阻擋彈出視窗", "點播放時不再跳出其他網站。", browser.adBlock && browser.popupBlock, browser.adBlock) {
+            option("阻擋彈出視窗", "不再自動跳到其他網站的新分頁；需要時可按提示的「開啟」。", browser.adBlock && browser.popupBlock, browser.adBlock) {
                 browser.setPopupBlocking(it)
             }
             Text("網站不能正常播放時，可在該網頁的「⋮」選單選「此網站不擋廣告」。", color = Soft, modifier = Modifier.padding(top = 10.dp))

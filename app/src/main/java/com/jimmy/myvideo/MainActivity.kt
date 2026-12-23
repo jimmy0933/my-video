@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
 /** What the quality picker shows. */
 private data class Picker(val request: DetectRequest, val result: Resolver.Result? = null, val problem: String = "")
 
-private fun isYouTube(url: String): Boolean {
+internal fun isYouTube(url: String): Boolean {
     val host = BrowserAddress.host(url).lowercase()
     return host == "youtu.be" || listOf("youtube.com", "youtube-nocookie.com").any { host == it || host.endsWith(".$it") }
 }
@@ -119,18 +119,21 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
             return
         }
         if (request.sources.isEmpty()) {
-            picker = Picker(request, problem = "還沒有偵測到影片來源。請先播放影片幾秒，再按一次下載。\n\n" +
+            picker = Picker(request, problem = "沒有找到影片來源。請先播放影片幾秒，再按一次下載。\n\n" +
                     "如果影片正在播放仍出現這個訊息，代表網站用了無法直接下載的串流方式。")
             return
         }
         picker = Picker(request)
         search = scope.launch {
             val result = Resolver.resolve(request)
+            // What the page named beforehand was no use: get the real address from the player.
+            if (result.choices.isEmpty() && !request.started) return@launch browser.detectByPlaying()
             picker = Picker(request, result, if (result.choices.isNotEmpty()) "" else
                 "找不到可以下載的影片。\n" + result.failures.take(4).joinToString("\n"))
         }
     }
     SideEffect {
+        browser.onSearch = { search?.cancel(); picker = Picker(it) }
         browser.onDetect = ::detect
         browser.onMessage = ::message
         browser.onPopup = { address ->
@@ -142,7 +145,7 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
         }
     }
 
-    fun closePicker() { search?.cancel(); picker = null }
+    fun closePicker() { search?.cancel(); browser.cancelDetect(); picker = null }
 
     // Stop web videos while another page of the app is in front.
     LaunchedEffect(page) {
@@ -276,7 +279,7 @@ private fun QualityPicker(
             }
             val (main, others) = choices.partition { it.playing || !known }
             if (!known && main.isNotEmpty()) Text(
-                "這個頁面有多個影片來源，無法確定哪一個正在播放，請依長度和大小選擇。", color = Warm,
+                "這個頁面有多個影片來源，無法確定是哪一個，請依長度和大小選擇。", color = Warm,
                 style = MaterialTheme.typography.bodySmall)
             main.forEach { ChoiceCard(it, downloads, onPick) }
             if (others.isNotEmpty()) {

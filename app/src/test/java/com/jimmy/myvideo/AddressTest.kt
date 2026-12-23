@@ -67,4 +67,14 @@ class AddressTest {
         assertTrue(AdFilter.allowed("m.example.com", setOf("example.com")))
         assertFalse(AdFilter.allowed("example.org", setOf("example.com")))
     }
+
+    @Test fun newWindows() {
+        assertTrue(PopupFilter.allows("www.example.com", "m.example.com"))
+        assertTrue(PopupFilter.allows("example.com", "accounts.google.com"))
+        assertTrue(PopupFilter.allows("www.google.com.tw", "example.com"))
+        assertFalse(PopupFilter.allows("example.com", "other.com"))
+        assertFalse(PopupFilter.allows("example.com", "notfacebook.com"))
+        assertFalse(PopupFilter.allows("notgoogle.com", "other.com"))
+        assertFalse(PopupFilter.allows("google.evil.com", "other.com"))
+    }
 }
