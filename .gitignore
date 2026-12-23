@@ -7,3 +7,7 @@ local.properties
 *.keystore
 *.apk
 .DS_Store
+
+app/src/androidTest/assets/site/long/
+long.mp4
+device-out/

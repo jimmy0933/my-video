@@ -103,7 +103,11 @@ object AppLog {
     fun copy(context: Context) = context.getSystemService(android.content.ClipboardManager::class.java)
         .setPrimaryClip(android.content.ClipData.newPlainText("myVideo Log", report(context)))
 
+    fun size(context: Context): Long = File(context.filesDir, FILE).length()
+
     fun clear(context: Context) {
+        // Lines still waiting to be written belong to the old log as well.
+        runCatching { writer.submit {}.get(1, java.util.concurrent.TimeUnit.SECONDS) }
         synchronized(lock) { runCatching { File(context.filesDir, FILE).delete() } }
     }
 }

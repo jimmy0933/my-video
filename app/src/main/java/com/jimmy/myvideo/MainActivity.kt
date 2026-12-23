@@ -177,7 +177,7 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
                 val go = { address: String -> browser.open(address); open(Page.BROWSER) }
                 when (page) {
                     Page.BROWSER -> {}
-                    Page.DOWNLOADS -> DownloadsScreen(downloads, back, { playing = it }, ::message, go)
+                    Page.DOWNLOADS -> DownloadsScreen(downloads, back, { playing = it }, go)
                     Page.BOOKMARKS -> PagesScreen("我的書籤", { BrowserStore.bookmarks(context) }, back, go,
                         { BrowserStore.toggleBookmark(context, it.url, it.title) }, null)
                     Page.HISTORY -> PagesScreen("瀏覽紀錄", { BrowserStore.history(context) }, back, go,

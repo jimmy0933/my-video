@@ -73,6 +73,9 @@ object PlayerMath {
     }
 }
 
+/** The player on the screen, for the device tests. */
+@Volatile internal var currentPlayer: Player? = null
+
 private object Positions {
     private fun prefs(context: Context) = context.getSharedPreferences("positions", Context.MODE_PRIVATE)
     fun get(context: Context, id: Long) = prefs(context).getLong(id.toString(), 0L)
@@ -109,7 +112,25 @@ fun PlayerScreen(
     }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(player, owner) {
+        currentPlayer = player
+        fun state() = " 狀態=" + listOf("", "閒置", "緩衝", "就緒", "結束").getOrElse(player.playbackState) { "?" } +
+            " 位置=" + player.currentPosition + " 已緩衝=" + player.bufferedPosition + " 長度=" + player.duration +
+            " 播放=" + player.playWhenReady + "/" + player.isPlaying + " 暫停原因=" + player.playbackSuppressionReason
+        AppLog.log("播放", "開啟 " + item.title.take(40) + " " + item.uri)
+        val watch = scope.launch {
+            // Says in the log why a video that should be running stands still.
+            var last = -1L
+            while (isActive) {
+                delay(4_000)
+                val at = player.currentPosition
+                if (player.playWhenReady && player.playbackState in 2..3 && at == last) AppLog.log("播放", "停住了" + state())
+                last = at
+            }
+        }
         player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) = AppLog.log("播放", "變更" + state())
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) =
+                AppLog.log("播放", (if (playWhenReady) "播放" else "暫停") + " 原因=" + reason + state())
             override fun onPlayerError(error: PlaybackException) {
                 AppLog.error("播放", item.title + "（" + error.errorCodeName + "）" + MediaCheck.describe(context, Uri.parse(item.uri)), error)
                 problem = when (error.errorCode) {
@@ -129,6 +150,8 @@ fun PlayerScreen(
         owner.lifecycle.addObserver(observer)
         onDispose {
             owner.lifecycle.removeObserver(observer)
+            watch.cancel()
+            currentPlayer = null
             savePosition()
             player.release()
         }
@@ -274,7 +297,7 @@ fun PlayerScreen(
             Text(problem, color = Warm)
             Button(::convert, Modifier.padding(top = 12.dp)) { Text("轉成相容的 MP4") }
             TextButton({ onExternal(item) }) { Text("用其他播放器開啟") }
-            TextButton({ AppLog.copy(context); message("已複製 Log") }) { Text("複製 Log") }
+            Text("原因已記在 Log，可到「設定」複製。", color = Soft, style = MaterialTheme.typography.bodySmall)
         }
         if (controls || problem.isNotEmpty()) Row(
             Modifier.fillMaxWidth().align(Alignment.TopCenter)
@@ -290,7 +313,6 @@ fun PlayerScreen(
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text("用其他播放器開啟") }, { menu = false; onExternal(item) })
                     DropdownMenuItem({ Text("轉成相容的 MP4（H.264）") }, { menu = false; convert() })
-                    DropdownMenuItem({ Text("複製 Log") }, { menu = false; AppLog.copy(context); message("已複製 Log") })
                 }
             }
         }

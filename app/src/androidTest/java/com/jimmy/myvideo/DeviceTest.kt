@@ -45,6 +45,7 @@ class DeviceTest {
                             "mpd" -> "application/dash+xml"
                             "ts" -> "video/mp2t"
                             "png" -> "image/png"
+                            "jpeg" -> "image/jpeg"
                             "webm" -> "video/webm"
                             else -> "video/mp4"
                         })
@@ -295,12 +296,12 @@ class DeviceTest {
     }
 
     /** Downloads [path] and returns the finished (or failed) entry. */
-    private fun fetch(kind: String, path: String): DownloadRecord {
+    private fun fetch(kind: String, path: String, seconds: Int = 60): DownloadRecord {
         val choice = resolve(kind, path)
         DownloadStore.init(context)
         val id = DownloadStore.add(context, choice.copy(title = path.trim('/').replace('/', ' ')), url("/")).id
         InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.start(context, id) }
-        return waitFor("下載 $path", 60) { DownloadStore.get(id)!!.takeIf { it.state == State.DONE || it.state == State.FAILED } }
+        return waitFor("下載 $path", seconds) { DownloadStore.get(id)!!.takeIf { it.state == State.DONE || it.state == State.FAILED } }
     }
 
     /** Opens the newest download like a user does and looks whether the picture is really on the screen. */
@@ -349,5 +350,30 @@ class DeviceTest {
         val text = report.joinToString("\n")
         android.util.Log.i("FORMATS", text)
         assertTrue(text + "\n" + AppLog.read(context).takeLast(6000), report.all { ": ok " in it })
+    }
+
+    /** A film of realistic size: short clips fit into the player's buffer and hide a bad file layout. */
+    @Test fun longVideoKeepsPlaying() {
+        val item = fetch("hls", "/long/video.m3u8", 240)
+        assertEquals(item.message, State.DONE, item.state)
+        val intent = android.content.Intent(context, MainActivity::class.java).putExtra(MainActivity.OPEN_DOWNLOADS, true)
+        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+            Thread.sleep(2500)
+            val density = context.resources.displayMetrics.density
+            InstrumentationRegistry.getInstrumentation().uiAutomation
+                .executeShellCommand("input tap ${(150 * density).toInt()} ${(110 * density).toInt()}").close()
+            fun position(): Long { var p = -1L; scenario.onActivity { p = currentPlayer?.currentPosition ?: -1L }; return p }
+            fun runs(what: String) {
+                Thread.sleep(6000)
+                val from = position()
+                Thread.sleep(8000)
+                val to = position()
+                screenshot("long-" + what)
+                assertTrue("$what $from -> $to\n" + AppLog.report(context).takeLast(5000), from >= 0 && to - from > 5000)
+            }
+            runs("start")
+            scenario.onActivity { currentPlayer!!.seekTo(300_000) }
+            runs("middle")
+        }
     }
 }

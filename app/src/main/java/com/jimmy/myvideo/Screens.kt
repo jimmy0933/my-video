@@ -50,8 +50,7 @@ private fun PageHeader(title: String, onBack: () -> Unit, actions: @Composable R
 }
 
 @Composable
-fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit,
-    message: (String) -> Unit, onOpenPage: (String) -> Unit) {
+fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String) -> Unit) {
     val context = LocalContext.current
     var deleting by remember { mutableStateOf<DownloadRecord?>(null) }
     BackHandler(onBack = onBack)
@@ -66,9 +65,7 @@ fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (Do
         gone.forEach { DownloadStore.remove(context, it.id) }
     }
     Column(Modifier.fillMaxSize().background(Color.Black)) {
-        PageHeader("下載管理", onBack) {
-            TextButton({ AppLog.copy(context); message("已複製 Log") }) { Text("複製 Log") }
-        }
+        PageHeader("下載管理", onBack)
         if (items.isEmpty()) Text(
             "還沒有下載。開啟影片網頁後，按影片右上角的綠色按鈕即可下載。",
             color = Soft, modifier = Modifier.padding(20.dp))
@@ -237,6 +234,17 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
                 TextButton({ browser.allowAds(site, false) }) { Text("移除") }
             }
         }
+        section("Log") {
+            var size by remember { mutableLongStateOf(AppLog.size(context)) }
+            Text("下載或播放有問題時，複製 Log 貼給開發者就能查原因。內容含影片標題與網站，不含密碼或 Cookie。", color = Soft)
+            Text(if (size > 0) "目前 " + Sizes.label(size) else "目前沒有記錄", color = Soft, modifier = Modifier.padding(top = 6.dp))
+            Row {
+                TextButton({ AppLog.copy(context); message("已複製 Log") }, enabled = size > 0) { Text("複製 Log") }
+                TextButton({ AppLog.clear(context); size = 0; message("已清除舊的 Log") }, enabled = size > 0) {
+                    Text("清除", color = if (size > 0) Red else Soft)
+                }
+            }
+        }
         section("下載位置") {
             Text(folder, color = Soft)
             Row {
@@ -247,10 +255,6 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
         section("瀏覽資料") {
             Text("清除 Cookie（會登出網站）、快取與瀏覽紀錄。書籤和下載的影片不受影響。", color = Soft)
             TextButton({ browser.clearData(); message("已清除瀏覽資料") }) { Text("清除", color = Red) }
-        }
-        section("Log") {
-            Text("下載或播放有問題時，複製 Log 貼給開發者就能查原因。內容含影片標題與網站，不含密碼或 Cookie。", color = Soft)
-            TextButton({ AppLog.copy(context); message("已複製 Log") }) { Text("複製 Log") }
         }
         section("支援範圍") {
             Text("可下載網頁上的 MP4／WebM 檔案，以及未加密的 HLS（M3U8）和 DASH（MPD）影片。" +

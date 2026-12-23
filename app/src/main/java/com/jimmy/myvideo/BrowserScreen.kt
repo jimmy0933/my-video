@@ -178,7 +178,6 @@ private fun Toolbar(
                 entry("我的書籤") { openPage(Page.BOOKMARKS) }
                 entry("瀏覽紀錄") { openPage(Page.HISTORY) }
                 entry("設定") { openPage(Page.SETTINGS) }
-                entry("複製 Log") { AppLog.copy(context); browser.message("已複製 Log") }
             }
         }
     }
