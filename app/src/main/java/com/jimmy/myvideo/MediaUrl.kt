@@ -75,6 +75,21 @@ object MediaUrl {
         }
     }
 
+    /** From the first bytes: addresses and servers often name the wrong type. */
+    fun realExtension(file: java.io.File): String? {
+        val head = ByteArray(64)
+        val n = file.inputStream().use { it.read(head) }
+        if (n < 12) return null
+        val text = String(head, 0, n, Charsets.ISO_8859_1)
+        return when {
+            text.startsWith("\u001A\u0045\u00DF\u00A3") -> if ("webm" in text) "webm" else "mkv"
+            text.startsWith("ftypqt", 4) -> "mov"
+            text.substring(4, 8) in setOf("ftyp", "styp", "moov", "moof") -> "mp4"
+            head[0] == 0x47.toByte() -> "ts"
+            else -> null
+        }
+    }
+
     fun mimeOf(extension: String) = when (extension) {
         "webm" -> "video/webm"
         "mov" -> "video/quicktime"

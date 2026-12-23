@@ -7,7 +7,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Small on-device diagnostic log (Settings -> 診斷記錄). Kept private to the app,
+ * Small on-device diagnostic log (複製 Log). Kept private to the app,
  * trimmed to a few hundred KB, and meant to be copied into a bug report.
  */
 object AppLog {
@@ -91,6 +91,17 @@ object AppLog {
     fun read(context: Context): String = synchronized(lock) {
         runCatching { File(context.filesDir, FILE).readText() }.getOrDefault("")
     }.ifBlank { "（目前沒有記錄）" }
+
+    /** The log with what is needed to understand it. */
+    fun report(context: Context): String {
+        val info = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+        val web = runCatching { android.webkit.WebView.getCurrentWebViewPackage()?.versionName }.getOrNull()
+        return "myVideo " + info?.versionName + " · " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL +
+            " · Android " + android.os.Build.VERSION.RELEASE + " · WebView " + web + "\n" + read(context).takeLast(100_000)
+    }
+
+    fun copy(context: Context) = context.getSystemService(android.content.ClipboardManager::class.java)
+        .setPrimaryClip(android.content.ClipData.newPlainText("myVideo Log", report(context)))
 
     fun clear(context: Context) {
         synchronized(lock) { runCatching { File(context.filesDir, FILE).delete() } }

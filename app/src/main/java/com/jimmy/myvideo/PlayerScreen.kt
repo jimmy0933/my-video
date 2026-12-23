@@ -1,0 +1,312 @@
+package com.jimmy.myvideo
+
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.view.LayoutInflater
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+/** Arithmetic of the player gestures, as in my-player. */
+object PlayerMath {
+    fun seek(base: Long, deltaPx: Float, duration: Long): Long =
+        if (duration <= 0) base.coerceAtLeast(0) else (base + (deltaPx * 65f).toLong()).coerceIn(0, duration)
+
+    /** -1 = left 30%, 1 = right 30%, 0 = middle. */
+    fun side(x: Float, width: Float): Int = when {
+        width <= 0f -> 0
+        x < width * .30f -> -1
+        x >= width * .70f -> 1
+        else -> 0
+    }
+
+    /** Continue near the last position, but start again when it was nearly over. */
+    fun resume(position: Long, duration: Long): Long {
+        if (duration <= 0L) return position.coerceAtLeast(0L)
+        val margin = minOf(3_000L, (duration / 20L).coerceAtLeast(500L))
+        return if (position >= duration - margin) 0L else position.coerceAtLeast(0L)
+    }
+}
+
+private object Positions {
+    private fun prefs(context: Context) = context.getSharedPreferences("positions", Context.MODE_PRIVATE)
+    fun get(context: Context, id: Long) = prefs(context).getLong(id.toString(), 0L)
+    fun set(context: Context, id: Long, position: Long) = prefs(context).edit().apply {
+        if (position <= 0L) remove(id.toString()) else putLong(id.toString(), position)
+    }.apply()
+}
+
+/**
+ * Plays downloads like my-player: tap for controls, tap the middle to pause, swipe sideways to
+ * seek, up / down for the next video, double-tap the edges for 10 seconds, two fingers to zoom.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun PlayerScreen(
+    item: DownloadRecord, list: List<DownloadRecord>, onItem: (DownloadRecord) -> Unit, onClose: () -> Unit,
+    message: (String) -> Unit, onExternal: (DownloadRecord) -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as ComponentActivity
+    val scope = rememberCoroutineScope()
+    var problem by remember(item.uri) { mutableStateOf("") }
+    val player = remember(item.uri) {
+        // When the phone's hardware decoder gives up, its software one takes over.
+        ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setHandleAudioBecomingNoisy(true).build()
+    }
+    fun savePosition() {
+        if (player.playbackState == Player.STATE_IDLE) return
+        Positions.set(context, item.id, if (player.playbackState == Player.STATE_ENDED) 0L
+            else PlayerMath.resume(player.currentPosition, player.duration))
+    }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(player, owner) {
+        player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                AppLog.error("播放", item.title + "（" + error.errorCodeName + "）" + MediaCheck.describe(context, Uri.parse(item.uri)), error)
+                problem = when (error.errorCode) {
+                    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "找不到影片檔，可能已被移動或刪除。"
+                    in 4000..4999 -> "手機無法解碼這部影片。" +
+                        MediaCheck.missing(context, Uri.parse(item.uri)).let { if (it.isEmpty()) "" else "（不支援 $it）" }
+                    else -> "影片檔的格式無法讀取。"
+                } + "\n" + error.errorCodeName
+            }
+        })
+        player.setMediaItem(MediaItem.fromUri(item.uri), Positions.get(context, item.id))
+        player.prepare()
+        player.playWhenReady = true
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) { savePosition(); player.pause() }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            savePosition()
+            player.release()
+        }
+    }
+    DisposableEffect(Unit) {
+        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars.hide(WindowInsetsCompat.Type.systemBars())
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        onDispose {
+            bars.show(WindowInsetsCompat.Type.systemBars())
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    BackHandler(onBack = onClose)
+
+    var zoom by remember(item.uri) { mutableFloatStateOf(1f) }
+    var pan by remember(item.uri) { mutableStateOf(Offset.Zero) }
+    var now by remember(item.uri) { mutableLongStateOf(0L) }
+    var duration by remember(item.uri) { mutableLongStateOf(0L) }
+    var playing by remember(item.uri) { mutableStateOf(true) }
+    var controls by remember(item.uri) { mutableStateOf(true) }
+    var touched by remember(item.uri) { mutableIntStateOf(0) }
+    var menu by remember(item.uri) { mutableStateOf(false) }
+    var scrubbing by remember(item.uri) { mutableStateOf(false) }
+    var hint by remember { mutableIntStateOf(0) }
+
+    fun show() { controls = true; touched++ }
+    fun toggle() {
+        if (player.isPlaying) player.pause() else {
+            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+            player.play()
+        }
+        show()
+    }
+    fun seek(target: Long, done: Boolean) { now = target; scrubbing = !done; player.seekTo(target) }
+    val videos by rememberUpdatedState(list)
+    fun change(step: Int): Boolean {
+        val at = videos.indexOfFirst { it.id == item.id }
+        val next = (if (at < 0) null else videos.getOrNull(at + step)) ?: return false
+        player.pause()
+        hint = step
+        onItem(next)
+        return true
+    }
+
+    LaunchedEffect(player) {
+        while (isActive) {
+            if (!scrubbing) now = player.currentPosition.coerceAtLeast(0L)
+            duration = player.duration.coerceAtLeast(0L)
+            playing = player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
+            delay(250)
+        }
+    }
+    LaunchedEffect(player, controls, touched, menu, playing, scrubbing) {
+        if (controls && !menu && playing && !scrubbing) { delay(3_000); controls = false }
+    }
+    LaunchedEffect(hint) { if (hint != 0) { delay(520); hint = 0 } }
+
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { LayoutInflater.from(it).inflate(R.layout.view_player, null, false) as PlayerView },
+            update = { it.player = player },
+            onRelease = { it.player = null },
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y
+            }
+        )
+        Box(Modifier.fillMaxSize().pointerInput(item.uri) {
+            var lastTap = -1L
+            var lastSide = 0
+            val slop = 18.dp.toPx()
+            fun bounded(p: Offset): Offset {
+                val x = (zoom - 1f).coerceAtLeast(0f) * size.width / 2f
+                val y = (zoom - 1f).coerceAtLeast(0f) * size.height / 2f
+                return Offset(p.x.coerceIn(-x, x), p.y.coerceIn(-y, y))
+            }
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var dx = 0f
+                var dy = 0f
+                var fingers = false
+                var from = -1L
+                do {
+                    val event = awaitPointerEvent()
+                    val pressed = event.changes.filter { it.pressed }
+                    if (pressed.size >= 2) {
+                        fingers = true
+                        val (a, b) = pressed
+                        val before = (a.previousPosition - b.previousPosition).getDistance()
+                        val after = (a.position - b.position).getDistance()
+                        if (before > 1f && after > 1f) zoom = (zoom * after / before).coerceIn(1f, 5f)
+                        pan = if (zoom <= 1.01f) Offset.Zero
+                            else bounded(pan + (a.position + b.position - a.previousPosition - b.previousPosition) / 2f)
+                        event.changes.forEach { it.consume() }
+                    } else if (pressed.size == 1 && !fingers) {
+                        val delta = pressed[0].position - pressed[0].previousPosition
+                        dx += delta.x
+                        dy += delta.y
+                        if (zoom > 1.01f) pan = bounded(pan + delta)
+                        else if (from >= 0 || (abs(dx) > slop && abs(dx) > abs(dy) * 1.15f)) {
+                            if (from < 0) { from = player.currentPosition; show() }
+                            seek(PlayerMath.seek(from, dx, duration), false)
+                            pressed[0].consume()
+                        }
+                    }
+                } while (event.changes.any { it.pressed })
+                val moved = abs(dx) > 10.dp.toPx() || abs(dy) > 10.dp.toPx()
+                if (from >= 0) seek(now, true)
+                else if (!fingers && zoom <= 1.01f && abs(dy) > 85.dp.toPx() && abs(dy) > abs(dx) * 1.2f) change(if (dy < 0) 1 else -1)
+                else if (!fingers && !moved) {
+                    val side = PlayerMath.side(down.position.x, size.width.toFloat())
+                    val again = lastTap >= 0 && down.uptimeMillis - lastTap <= 330L && side == lastSide
+                    lastTap = if (again) -1L else down.uptimeMillis
+                    lastSide = side
+                    when {
+                        again && zoom > 1.01f -> { zoom = 1f; pan = Offset.Zero }
+                        again && side != 0 -> {
+                            seek((player.currentPosition + side * 10_000L).coerceIn(0L, duration.coerceAtLeast(0L)), true)
+                            show()
+                        }
+                        !controls -> show()
+                        side == 0 -> toggle()
+                        else -> show()
+                    }
+                }
+            }
+        })
+        if (hint != 0) Icon(if (hint > 0) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null,
+            Modifier.background(Color.Black.copy(alpha = .4f), CircleShape).padding(8.dp).size(32.dp), tint = Color.White)
+        else if (controls && !playing && problem.isEmpty()) Icon(Icons.Default.PlayArrow, null,
+            Modifier.background(Color.Black.copy(alpha = .45f), CircleShape).padding(12.dp).size(44.dp), tint = Color.White)
+
+        fun convert() {
+            DownloadService.convert(context, item.id)
+            message("開始轉成相容的 MP4，可在下載管理看進度")
+            onClose()
+        }
+        if (problem.isNotEmpty()) Column(
+            Modifier.padding(24.dp).background(Panel, MaterialTheme.shapes.large).padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(problem, color = Warm)
+            Button(::convert, Modifier.padding(top = 12.dp)) { Text("轉成相容的 MP4") }
+            TextButton({ onExternal(item) }) { Text("用其他播放器開啟") }
+            TextButton({ AppLog.copy(context); message("已複製 Log") }) { Text("複製 Log") }
+        }
+        if (controls || problem.isNotEmpty()) Row(
+            Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .74f), Color.Transparent)))
+                .safeDrawingPadding().padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White) }
+            Text(item.title, Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium)
+            Box {
+                IconButton({ show(); menu = true }) { Icon(Icons.Default.MoreVert, "更多", tint = Color.White) }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text("用其他播放器開啟") }, { menu = false; onExternal(item) })
+                    DropdownMenuItem({ Text("轉成相容的 MP4（H.264）") }, { menu = false; convert() })
+                    DropdownMenuItem({ Text("複製 Log") }, { menu = false; AppLog.copy(context); message("已複製 Log") })
+                }
+            }
+        }
+        if (controls && problem.isEmpty()) Column(
+            Modifier.fillMaxWidth().align(Alignment.BottomCenter)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .74f))))
+                .safeDrawingPadding().padding(horizontal = 12.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(Sizes.time(now / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                Text(Sizes.time(duration / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium)
+            }
+            Slider(
+                if (duration > 0) (now.toFloat() / duration).coerceIn(0f, 1f) else 0f,
+                { if (duration > 0) { seek((it * duration).toLong(), false); touched++ } },
+                onValueChangeFinished = { seek(now, true); show() }
+            )
+        }
+    }
+}

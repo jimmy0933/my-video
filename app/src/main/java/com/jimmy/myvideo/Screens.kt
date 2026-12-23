@@ -1,7 +1,6 @@
 package com.jimmy.myvideo
 
 import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -37,12 +36,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -57,7 +50,8 @@ private fun PageHeader(title: String, onBack: () -> Unit, actions: @Composable R
 }
 
 @Composable
-fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String) -> Unit) {
+fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit,
+    message: (String) -> Unit, onOpenPage: (String) -> Unit) {
     val context = LocalContext.current
     var deleting by remember { mutableStateOf<DownloadRecord?>(null) }
     BackHandler(onBack = onBack)
@@ -72,9 +66,11 @@ fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (Do
         gone.forEach { DownloadStore.remove(context, it.id) }
     }
     Column(Modifier.fillMaxSize().background(Color.Black)) {
-        PageHeader("下載管理", onBack)
+        PageHeader("下載管理", onBack) {
+            TextButton({ AppLog.copy(context); message("已複製 Log") }) { Text("複製 Log") }
+        }
         if (items.isEmpty()) Text(
-            "還沒有下載。播放網頁上的影片後，按影片右上角的綠色按鈕即可下載。",
+            "還沒有下載。開啟影片網頁後，按影片右上角的綠色按鈕即可下載。",
             color = Soft, modifier = Modifier.padding(20.dp))
         LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(items, key = { it.id }) { item ->
@@ -170,48 +166,6 @@ private fun Thumbnail(item: DownloadRecord) {
     }
 }
 
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-@Composable
-fun PlayerScreen(item: DownloadRecord, onClose: () -> Unit, onExternal: () -> Unit) {
-    val context = LocalContext.current
-    var failed by remember { mutableStateOf(false) }
-    val player = remember(item.id) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(item.uri))
-            addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) {
-                    AppLog.error("播放", item.title, error)
-                    failed = true
-                }
-            })
-            prepare()
-            playWhenReady = true
-        }
-    }
-    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(player, owner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) player.pause()
-        }
-        owner.lifecycle.addObserver(observer)
-        onDispose {
-            owner.lifecycle.removeObserver(observer)
-            player.release()
-        }
-    }
-    BackHandler(onBack = onClose)
-    Column(Modifier.fillMaxSize().background(Color.Black)) {
-        PageHeader(item.title.take(24), onClose) { TextButton(onExternal) { Text("其他播放器") } }
-        if (failed) Column(Modifier.padding(20.dp)) {
-            Text("內建播放器無法播放這部影片。", color = Warm)
-            TextButton(onExternal) { Text("用其他播放器開啟") }
-        } else AndroidView(
-            factory = { PlayerView(it).apply { keepScreenOn = true } },
-            update = { it.player = player }, modifier = Modifier.weight(1f).fillMaxWidth()
-        )
-    }
-}
-
 @Composable
 fun PagesScreen(title: String, load: () -> List<SavedPage>, onBack: () -> Unit, onOpen: (String) -> Unit,
                 onRemove: (SavedPage) -> Unit, onClear: (() -> Unit)?) {
@@ -294,13 +248,9 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
             Text("清除 Cookie（會登出網站）、快取與瀏覽紀錄。書籤和下載的影片不受影響。", color = Soft)
             TextButton({ browser.clearData(); message("已清除瀏覽資料") }) { Text("清除", color = Red) }
         }
-        section("診斷記錄") {
-            Text("下載有問題時，可以複製記錄回報。", color = Soft)
-            TextButton({
-                context.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("myVideo", AppLog.read(context)))
-                message("已複製診斷記錄")
-            }) { Text("複製記錄") }
+        section("Log") {
+            Text("下載或播放有問題時，複製 Log 貼給開發者就能查原因。內容含影片標題與網站，不含密碼或 Cookie。", color = Soft)
+            TextButton({ AppLog.copy(context); message("已複製 Log") }) { Text("複製 Log") }
         }
         section("支援範圍") {
             Text("可下載網頁上的 MP4／WebM 檔案，以及未加密的 HLS（M3U8）和 DASH（MPD）影片。" +

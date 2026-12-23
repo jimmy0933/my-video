@@ -177,18 +177,18 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
                 val go = { address: String -> browser.open(address); open(Page.BROWSER) }
                 when (page) {
                     Page.BROWSER -> {}
-                    Page.DOWNLOADS -> DownloadsScreen(downloads, back, { playing = it }, go)
+                    Page.DOWNLOADS -> DownloadsScreen(downloads, back, { playing = it }, ::message, go)
                     Page.BOOKMARKS -> PagesScreen("我的書籤", { BrowserStore.bookmarks(context) }, back, go,
                         { BrowserStore.toggleBookmark(context, it.url, it.title) }, null)
                     Page.HISTORY -> PagesScreen("瀏覽紀錄", { BrowserStore.history(context) }, back, go,
                         { BrowserStore.removeHistory(context, it.url) }, { BrowserStore.clearHistory(context) })
                     Page.SETTINGS -> SettingsScreen(browser, back, ::message)
                 }
-                playing?.let { item ->
-                    PlayerScreen(item, { playing = null }) {
-                        playing = null
-                        if (!playOutside(context, item)) message("找不到可以播放的 App")
-                    }
+            }
+            playing?.let { item ->
+                PlayerScreen(item, downloads.filter { it.state == State.DONE }, { playing = it }, { playing = null }, ::message) {
+                    playing = null
+                    if (!playOutside(context, it)) message("找不到可以播放的 App")
                 }
             }
             if (fullscreen != null) Box(Modifier.fillMaxSize().background(Color.Black)) {

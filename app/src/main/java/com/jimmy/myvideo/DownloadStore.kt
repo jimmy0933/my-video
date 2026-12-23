@@ -29,14 +29,21 @@ data class DownloadRecord(
     val message: String = "",
     val progress: Int = 0,
     val bytes: Long = 0L,
-    val uri: String = ""
+    val uri: String = "",
+    /** A finished video is being converted; when that stops early, the video itself is kept. */
+    val converting: Boolean = false
 ) {
+    fun stopped(state: State, message: String) =
+        if (converting) copy(state = State.DONE, converting = false, progress = 100,
+            message = "沒有完成轉檔，原本的影片仍保留" + if (message.isBlank()) "" else "：$message")
+        else copy(state = state, message = message)
+
     fun toJson(): JSONObject = JSONObject().put("id", id).put("title", title).put("label", label)
         .put("kind", kind).put("url", url).put("audioUrl", audioUrl).put("videoTrack", videoTrack)
         .put("audioTrack", audioTrack).put("extension", extension).put("referer", referer)
         .put("origin", origin).put("userAgent", userAgent).put("pageUrl", pageUrl).put("folder", folder)
         .put("state", state.name).put("message", message).put("progress", progress)
-        .put("bytes", bytes).put("uri", uri)
+        .put("bytes", bytes).put("uri", uri).put("converting", converting)
 
     companion object {
         fun fromJson(j: JSONObject) = DownloadRecord(
@@ -45,7 +52,8 @@ data class DownloadRecord(
             j.optString("audioTrack"), j.optString("extension", "mp4"), j.optString("referer"),
             j.optString("origin"), j.optString("userAgent"), j.optString("pageUrl"), j.optString("folder"),
             State.entries.firstOrNull { it.name == j.optString("state") } ?: State.PAUSED,
-            j.optString("message"), j.optInt("progress"), j.optLong("bytes"), j.optString("uri")
+            j.optString("message"), j.optInt("progress"), j.optLong("bytes"), j.optString("uri"),
+            j.optBoolean("converting")
         )
     }
 }
@@ -71,7 +79,7 @@ object DownloadStore {
         }.map {
             // A new process has nothing running: these were cut off when Android ended the app.
             if (it.state == State.RUNNING || it.state == State.QUEUED)
-                it.copy(state = State.PAUSED, message = "上次下載被中斷，請按「繼續」")
+                it.stopped(State.PAUSED, if (it.converting) "App 已被關閉" else "上次下載被中斷，請按「繼續」")
             else it
         }
     }

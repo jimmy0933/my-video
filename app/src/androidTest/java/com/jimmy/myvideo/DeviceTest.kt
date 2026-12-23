@@ -327,9 +327,25 @@ class DeviceTest {
             report += name + ": " + runCatching {
                 val item = fetch(kind, path)
                 if (item.state != State.DONE) "FAILED " + item.message
-                else (if (colorsInPlayer(name) >= 4) "ok " else "BLACK ") + item.uri + " " + item.message
+                else {
+                    val uri = Uri.parse(item.uri)
+                    val type = context.contentResolver.getType(uri)
+                    val seen = colorsInPlayer(name) >= 4
+                    val wanted = if (name.startsWith("vp9")) "video/webm" else "video/mp4"
+                    // Without a Dolby decoder there is nothing to make other sound from.
+                    val fine = type == wanted || (name == "mp3-ac3" && MediaCheck.missing(context, uri).isNotEmpty())
+                    (if (!seen) "BLACK " else if (!fine) "TYPE " else "ok ") + type + " " + MediaCheck.describe(context, uri) + " " + item.message
+                }
             }.getOrElse { "ERROR " + it.message?.take(300) }
         }
+        report += "convert: " + runCatching {
+            val item = DownloadStore.items.value.first { it.url.endsWith("v.webm") }
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.convert(context, item.id) }
+            val done = waitFor("轉檔", 90) { DownloadStore.get(item.id)!!.takeIf { it.state == State.DONE && !it.converting } }
+            val inside = MediaCheck.describe(context, Uri.parse(done.uri))
+            (if (done.uri != item.uri && "video/avc" in inside && "audio/mp4a-latm" in inside && colorsInPlayer("converted") >= 4) "ok " else "WRONG ") +
+                inside + " " + done.message
+        }.getOrElse { "ERROR " + it.message?.take(300) }
         val text = report.joinToString("\n")
         android.util.Log.i("FORMATS", text)
         assertTrue(text + "\n" + AppLog.read(context).takeLast(6000), report.all { ": ok " in it })

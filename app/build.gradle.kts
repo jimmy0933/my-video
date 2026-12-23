@@ -59,8 +59,11 @@ dependencies {
     implementation("androidx.webkit:webkit:1.13.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // Built-in player for finished downloads.
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
+    // Converts what Android's own MP4 writer or a player does not accept.
+    implementation("androidx.media3:media3-transformer:1.8.0")
+    implementation("androidx.media3:media3-effect:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")

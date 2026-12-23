@@ -77,4 +77,21 @@ class AddressTest {
         assertFalse(PopupFilter.allows("notgoogle.com", "other.com"))
         assertFalse(PopupFilter.allows("google.evil.com", "other.com"))
     }
+
+    @Test fun fileTypeFromContent() {
+        fun type(name: String) = MediaUrl.realExtension(java.io.File("src/androidTest/assets/site/$name"))
+        assertEquals("mp4", type("movie_180p.mp4"))
+        assertEquals("ts", type("ts/v0.ts"))
+        assertEquals("webm", type("vp9/v.webm"))
+        assertNull(type("mask/p0.png"))
+    }
+
+    @Test fun playerGestures() {
+        assertEquals(16_500L, PlayerMath.seek(10_000, 100f, 60_000))
+        assertEquals(60_000L, PlayerMath.seek(59_000, 100f, 60_000))
+        assertEquals(-1, PlayerMath.side(10f, 300f))
+        assertEquals(0, PlayerMath.side(150f, 300f))
+        assertEquals(30_000L, PlayerMath.resume(30_000, 60_000))
+        assertEquals(0L, PlayerMath.resume(59_000, 60_000))
+    }
 }

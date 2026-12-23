@@ -39,13 +39,19 @@ class DownloadService : Service() {
             } catch (e: IllegalStateException) {
                 AppLog.error("下載", "系統不允許背景下載", e)
                 DownloadStore.patch(context, id) {
-                    it.copy(state = State.PAUSED, message = "系統暫時不允許背景下載，請稍後按「繼續」")
+                    it.stopped(State.PAUSED, "系統暫時不允許背景下載，請稍後再試")
                 }
             }
         }
 
         fun pause(context: Context, id: Long) =
-            DownloadStore.patch(context, id) { it.copy(state = State.PAUSED, message = "") }
+            DownloadStore.patch(context, id) { it.stopped(State.PAUSED, "") }
+
+        /** Make an ordinary H.264 MP4 of a finished download; it takes the place of the old file. */
+        fun convert(context: Context, id: Long) {
+            DownloadStore.patch(context, id) { it.copy(converting = true, progress = 0) }
+            start(context, id)
+        }
 
         fun delete(context: Context, item: DownloadRecord, withFile: Boolean) {
             // A running job notices that its record is gone and cleans up after itself.
@@ -121,7 +127,7 @@ class DownloadService : Service() {
                     else e.message ?: "下載中斷"
                 DownloadStore.patch(this@DownloadService, item.id) {
                     if (it.state == State.RUNNING || it.state == State.QUEUED)
-                        it.copy(state = State.FAILED, message = reason) else it
+                        it.stopped(State.FAILED, reason) else it
                 }
             }
         }
@@ -150,6 +156,7 @@ class DownloadService : Service() {
                 else it.copy(message = message, progress = percent.coerceIn(0, 99), bytes = bytes ?: it.bytes)
             }
         }
+        if (item.converting) return convert(item, File(dir, item.id.toString() + ".convert.mp4"), checkActive, ::status)
         AppLog.log("下載", "開始 " + item.kind + " " + item.label + " " + item.url.substringBefore('?').takeLast(100))
 
         var result = merged
@@ -162,7 +169,7 @@ class DownloadService : Service() {
             checkActive()
             if (item.kind == MediaUrl.FILE) {
                 result = fetched.video.single()
-                extension = item.extension
+                extension = MediaUrl.realExtension(result) ?: item.extension
                 Remuxer(checkActive) {}.verify(result)
             } else {
                 val size = (fetched.video + fetched.audio).sumOf { it.length() }
@@ -177,19 +184,44 @@ class DownloadService : Service() {
                 } catch (e: Exception) {
                     AppLog.error("整理", "無法整理成 MP4", e)
                     merged.delete()
-                    // One plain stream with its own sound can still be saved as it is.
-                    if (fetched.audio.isNotEmpty() || fetched.video.size > 1)
-                        throw IOException("影片已下載，但手機無法合併這種格式：" + e.message, e)
-                    result = fetched.video.single()
-                    extension = if (fetched.fragmented) "mp4" else "ts"
-                    remuxer.verify(result)
-                    note = "無法整理成標準 MP4，已保留原始串流，快轉可能受限"
+                    // Android's MP4 writer does not take every sound format (MP3, Dolby ...).
+                    val converted = try {
+                        requireSpace(size)
+                        fun uris(files: List<File>) = files.map { android.net.Uri.fromFile(it) }
+                        Converter.convert(this, uris(fetched.video), uris(fetched.audio), merged, false) {
+                            status("轉檔中", 90 + (it * 6).toInt())
+                        }
+                        remuxer.verify(merged)
+                        AppLog.log("轉檔", "完成 " + Sizes.label(merged.length()))
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLog.error("轉檔", "無法轉檔", e)
+                        merged.delete()
+                        false
+                    }
+                    if (converted) mergedOk.writeText(note)
+                    else {
+                        // One plain stream with its own sound can still be saved as it is.
+                        if (fetched.audio.isNotEmpty() || fetched.video.size > 1)
+                            throw IOException("影片已下載，但手機無法合併這種格式：" + e.message, e)
+                        result = fetched.video.single()
+                        extension = MediaUrl.realExtension(result) ?: if (fetched.fragmented) "mp4" else "ts"
+                        remuxer.verify(result)
+                        note = "無法整理成標準 MP4，已保留原始串流，部分播放器可能打不開"
+                    }
                 }
                 // Free the pieces before the copy to the download folder needs space.
                 if (result == merged) (fetched.video + fetched.audio).forEach { it.delete() }
             }
         } else note = mergedOk.readText()
 
+        val file = android.net.Uri.fromFile(result)
+        AppLog.log("下載", "內容 " + extension + "：" + MediaCheck.describe(this, file))
+        MediaCheck.missing(this, file).takeIf { it.isNotEmpty() }?.let {
+            note = listOf(note, "這支手機不支援 $it，可能無法播放，請改選其他畫質").filter(String::isNotEmpty).joinToString("；")
+        }
         requireSpace(result.length())
         status("儲存到手機", 96, result.length())
         val size = result.length()
@@ -209,6 +241,28 @@ class DownloadService : Service() {
             Notification.Builder(this, DONE_CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("下載完成").setContentText(item.title).setAutoCancel(true)
                 .setContentIntent(openApp()).build())
+    }
+
+    private suspend fun convert(item: DownloadRecord, target: File, checkActive: () -> Unit, status: (String, Int, Long?) -> Unit) {
+        val old = android.net.Uri.parse(item.uri)
+        AppLog.log("轉檔", "開始 " + item.title + "：" + MediaCheck.describe(this, old))
+        try {
+            requireSpace(item.bytes)
+            Converter.convert(this, listOf(old), emptyList(), target, true) { status("轉檔中", (it * 95).toInt(), null) }
+            Remuxer(checkActive) {}.verify(target)
+            val size = target.length()
+            requireSpace(size)
+            val uri = VideoSaver.save(this, item, target, "mp4", checkActive) { status("儲存到手機", 95 + (it * 4).toInt(), null) }
+            if (DownloadStore.get(item.id) == null) return VideoSaver.delete(this, uri)
+            DownloadStore.patch(this, item.id) {
+                it.copy(state = State.DONE, converting = false, progress = 100, message = "已轉成 H.264 MP4",
+                    bytes = size, uri = uri.toString(), extension = "mp4")
+            }
+            VideoSaver.delete(this, old)
+            AppLog.log("轉檔", "完成 " + Sizes.label(size))
+        } finally {
+            target.delete()
+        }
     }
 
     private fun requireSpace(need: Long) {
@@ -237,7 +291,7 @@ class DownloadService : Service() {
 
     private fun pauseAll(reason: String) {
         DownloadStore.items.value.filter { it.state == State.RUNNING || it.state == State.QUEUED }.forEach { item ->
-            DownloadStore.patch(this, item.id) { it.copy(state = State.PAUSED, message = reason) }
+            DownloadStore.patch(this, item.id) { it.stopped(State.PAUSED, reason) }
         }
     }
 

@@ -141,9 +141,26 @@ class Fetcher(
         }
     }
 
+    /**
+     * Where the transport stream begins in a piece. Some sites put a small picture in front, so
+     * that their video pieces look like images. 0 = nothing to skip.
+     */
+    private fun disguise(piece: File): Int {
+        val data = ByteArray(minOf(piece.length(), 262_144L).toInt())
+        java.io.DataInputStream(piece.inputStream()).use { it.readFully(data) }
+        fun starts(vararg bytes: Int) = data.size > 16 && bytes.indices.all { data[it] == bytes[it].toByte() }
+        val picture = starts(0x89, 0x50, 0x4E, 0x47) || starts(0xFF, 0xD8, 0xFF) || starts(0x47, 0x49, 0x46, 0x38) ||
+            starts(0x42, 0x4D) || starts(0x52, 0x49, 0x46, 0x46)
+        if (!picture) return 0
+        val sync = 0x47.toByte()
+        return (8 until data.size - 188 * 3).firstOrNull { i -> (0..3).all { data[i + it * 188] == sync } } ?: 0
+    }
+
     /** Adds a piece to the end; ID3 tags in front of raw AAC pieces would break the sound. */
     private fun append(piece: File, target: File) {
+        val hidden = disguise(piece)
         piece.inputStream().buffered().use { input ->
+            if (hidden > 0) java.io.DataInputStream(input).skipBytes(hidden)
             input.mark(16)
             val head = ByteArray(10)
             val n = input.read(head)
