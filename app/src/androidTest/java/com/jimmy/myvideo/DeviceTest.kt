@@ -86,7 +86,7 @@ class DeviceTest {
     }
 
     /** Downloads, then checks that the saved file has picture, sound and the right length. */
-    private fun download(choice: StreamChoice, seconds: IntRange): DownloadRecord {
+    private fun download(choice: StreamChoice, seconds: IntRange, original: String? = null): DownloadRecord {
         DownloadStore.init(context)
         val id = DownloadStore.add(context, choice, url("/")).id
         InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.start(context, id) }
@@ -95,6 +95,9 @@ class DeviceTest {
         }
         assertEquals(done.message + "\n" + AppLog.read(context).takeLast(3000), State.DONE, done.state)
         val uri = Uri.parse(done.uri)
+        if (original != null) assertTrue("same bytes as the original",
+            InstrumentationRegistry.getInstrumentation().context.assets.open(original).use { it.readBytes() }
+                .contentEquals(context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }))
         val extractor = MediaExtractor()
         extractor.setDataSource(context, uri, null)
         val types = (0 until extractor.trackCount).map { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!! }
@@ -104,7 +107,11 @@ class DeviceTest {
         retriever.setDataSource(context, uri)
         val length = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toInt() / 1000
         assertTrue("length $length", length in seconds)
-        assertNotNull(retriever.getFrameAtTime(((seconds.first - 1) * 1_000_000L), MediaMetadataRetriever.OPTION_CLOSEST))
+        // Android gives up on a slow decoder (just after start-up); a broken file fails every time.
+        val frame = (1..3).firstNotNullOfOrNull {
+            retriever.getFrameAtTime((seconds.first - 1) * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST)
+        }
+        assertNotNull("no picture", frame)
         retriever.release()
         assertTrue(DownloadService.tempDir(context).list().orEmpty().none { it.startsWith("$id.") })
         DownloadService.delete(context, done, true)
@@ -114,7 +121,7 @@ class DeviceTest {
     @Test fun plainFile() {
         val choice = resolve("file", "/movie_180p.mp4")
         assertTrue(choice.sizeBytes > 50_000)
-        download(choice, 8..9)
+        download(choice, 8..9, "site/movie_180p.mp4")
     }
 
     @Test fun hlsTransportStream() {
