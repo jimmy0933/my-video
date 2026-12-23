@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -234,7 +235,13 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
             var offset by remember { mutableFloatStateOf(Settings.barOffset(context)) }
             var preview by remember { mutableFloatStateOf(.4f) }
             var playing by remember { mutableStateOf(true) }
-            fun save() = Settings.setBar(context, thickness, offset)
+            var clear by remember { mutableFloatStateOf(Settings.barClear(context)) }
+            var hide by remember { mutableIntStateOf(Settings.barHide(context)) }
+            fun save() {
+                Settings.setBar(context, thickness, offset)
+                Settings.setBarClear(context, clear)
+                Settings.setBarHide(context, hide)
+            }
             // As high as the bar can go, so that the preview shows the real distances.
             Box(
                 Modifier.padding(top = 10.dp).fillMaxWidth().height((Settings.BAR_OFFSET.endInclusive + 60).dp)
@@ -243,8 +250,14 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
             ) {
                 Text("預覽（實際大小與離底部距離）", Modifier.padding(10.dp), color = Soft, style = MaterialTheme.typography.labelMedium)
                 Box(Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp).padding(bottom = offset.dp)) {
-                    PlayerBar(preview, playing, thickness, { playing = !playing }, { preview = it })
+                    PlayerBar(preview, playing, thickness, 1f - clear, { playing = !playing }, { preview = it })
                 }
+            }
+            Text("自動隱藏", Modifier.padding(top = 12.dp))
+            Text("隱藏後點一下畫面就會再出現。", color = Soft)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (seconds in Settings.BAR_HIDE) FilterChip(
+                    hide == seconds, { hide = seconds; save() }, { Text(if (seconds == 0) "永不" else "$seconds 秒") })
             }
             @Composable
             fun adjust(title: String, value: Float, range: ClosedFloatingPointRange<Float>, change: (Float) -> Unit) {
@@ -257,7 +270,13 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
             }
             adjust("粗細", thickness, Settings.BAR_THICKNESS) { thickness = it }
             adjust("位置（離底部距離）", offset, Settings.BAR_OFFSET) { offset = it }
-            TextButton({ thickness = 4f; offset = 0f; save() }) { Text("恢復預設") }
+            Row(Modifier.padding(top = 10.dp)) {
+                Text("透明度", Modifier.weight(1f))
+                Text("${(clear * 100).roundToInt()}%", color = Soft)
+            }
+            Slider(clear, { clear = it }, onValueChangeFinished = ::save, valueRange = Settings.BAR_CLEAR,
+                modifier = Modifier.semantics { contentDescription = "透明度" })
+            TextButton({ thickness = 4f; offset = 0f; clear = 0f; hide = 5; save() }) { Text("恢復預設") }
         }
         section("Log") {
             var size by remember { mutableLongStateOf(AppLog.size(context)) }

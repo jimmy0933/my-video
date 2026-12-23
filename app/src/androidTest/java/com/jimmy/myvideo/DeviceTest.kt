@@ -422,11 +422,45 @@ class DeviceTest {
         }
     }
 
+    /** Whether the timeline is on the screen; looks only, without touching it. */
+    private fun barShown(): Boolean {
+        fun has(node: android.view.accessibility.AccessibilityNodeInfo?): Boolean = node != null &&
+            (node.contentDescription?.toString() in setOf("播放", "暫停") || (0 until node.childCount).any { has(node.getChild(it)) })
+        return has(InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow)
+    }
+
+    /** The controls go away after the chosen time, also while paused, and stay with "never". */
+    @Test fun controlsHide() {
+        val before = Settings.barHide(context)
+        try {
+            assertEquals(State.DONE, fetch("hls", "/long/video.m3u8", 240).state)
+            for (seconds in listOf(3, 10, 0)) {
+                Settings.setBarHide(context, seconds)
+                withNewestInPlayer { scenario ->
+                    press("暫停")
+                    val from = android.os.SystemClock.uptimeMillis()
+                    Thread.sleep(500)
+                    scenario.onActivity { assertTrue(!currentPlayer!!.playWhenReady) }
+                    assertTrue("shown at first, $seconds", barShown())
+                    while (barShown() && android.os.SystemClock.uptimeMillis() - from < 14_000) Thread.sleep(200)
+                    val shown = android.os.SystemClock.uptimeMillis() - from
+                    if (seconds == 0) assertTrue("never: gone after $shown", shown >= 14_000)
+                    else assertTrue("$seconds s: gone after $shown", shown in seconds * 1000L - 700..seconds * 1000L + 2_500)
+                }
+            }
+            Settings.setBarHide(context, 7)
+            assertEquals(5, Settings.barHide(context))
+        } finally {
+            Settings.setBarHide(context, before)
+        }
+    }
+
     /** The timeline settings take effect in the player. */
     @Test fun timelineSettings() {
         val before = Settings.barThickness(context) to Settings.barOffset(context)
         try {
             Settings.setBar(context, 12f, 120f)
+            Settings.setBarClear(context, .5f)
             assertEquals(State.DONE, fetch("file", "/movie_180p.mp4").state)
             withNewestInPlayer { scenario ->
                 Thread.sleep(1500)
@@ -444,6 +478,7 @@ class DeviceTest {
             assertEquals(14f to 0f, Settings.barThickness(context) to Settings.barOffset(context))
         } finally {
             Settings.setBar(context, before.first, before.second)
+            Settings.setBarClear(context, 0f)
         }
     }
 

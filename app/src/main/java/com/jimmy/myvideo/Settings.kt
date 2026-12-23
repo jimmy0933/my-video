@@ -54,4 +54,14 @@ object Settings {
     fun barOffset(context: Context) = prefs(context).getFloat("baroffset", 0f).coerceIn(BAR_OFFSET)
     fun setBar(context: Context, thickness: Float, offset: Float) = prefs(context).edit()
         .putFloat("barthickness", thickness.coerceIn(BAR_THICKNESS)).putFloat("baroffset", offset.coerceIn(BAR_OFFSET)).apply()
+
+    /** Seconds until the controls of the player hide by themselves; 0 = never. As in my-player. */
+    val BAR_HIDE = listOf(1, 2, 3, 5, 10, 15, 30, 0)
+    fun barHide(context: Context) = prefs(context).getInt("barhide", 5).takeIf { it in BAR_HIDE } ?: 5
+    fun setBarHide(context: Context, seconds: Int) = prefs(context).edit().putInt("barhide", seconds).apply()
+
+    /** How far the timeline lets the picture through: 0 = not at all. */
+    val BAR_CLEAR = 0f..0.85f
+    fun barClear(context: Context) = prefs(context).getFloat("barclear", 0f).coerceIn(BAR_CLEAR)
+    fun setBarClear(context: Context, value: Float) = prefs(context).edit().putFloat("barclear", value.coerceIn(BAR_CLEAR)).apply()
 }

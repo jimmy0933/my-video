@@ -213,8 +213,10 @@ fun PlayerScreen(
             delay(250)
         }
     }
-    LaunchedEffect(player, controls, touched, menu, playing, scrubbing) {
-        if (controls && !menu && playing && !scrubbing) { delay(3_000); controls = false }
+    // As in my-player: also while paused. Any tap brings the controls back.
+    val hideAfter = remember { Settings.barHide(context) }
+    LaunchedEffect(player, controls, touched, menu, scrubbing) {
+        if (controls && !menu && !scrubbing && hideAfter > 0) { delay(hideAfter * 1_000L); controls = false }
     }
     LaunchedEffect(hint) { if (hint != 0) { delay(520); hint = 0 } }
 
@@ -334,7 +336,8 @@ fun PlayerScreen(
                 Text(Sizes.time(duration / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium)
             }
             PlayerBar(
-                if (duration > 0) now.toFloat() / duration else 0f, playing, remember { Settings.barThickness(context) }, ::toggle,
+                if (duration > 0) now.toFloat() / duration else 0f, playing, remember { Settings.barThickness(context) },
+                1f - remember { Settings.barClear(context) }, ::toggle,
                 onChange = { if (duration > 0) { seek((it * duration).toLong(), false); touched++ } },
                 onChangeFinished = { seek(now, true); show() }
             )
@@ -346,20 +349,20 @@ fun PlayerScreen(
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlayerBar(
-    value: Float, playing: Boolean, thickness: Float, onToggle: () -> Unit, onChange: (Float) -> Unit, onChangeFinished: () -> Unit = {}
+    value: Float, playing: Boolean, thickness: Float, opacity: Float, onToggle: () -> Unit, onChange: (Float) -> Unit, onChangeFinished: () -> Unit = {}
 ) = Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
     IconButton(onToggle) {
         Icon(if (playing) AppIcons.Pause else Icons.Default.PlayArrow, if (playing) "暫停" else "播放",
-            Modifier.size(30.dp), tint = Color.White)
+            Modifier.size(30.dp), tint = Color.White.copy(alpha = opacity))
     }
     Slider(
         value.coerceIn(0f, 1f), onChange, onValueChangeFinished = onChangeFinished,
         // The line may be thin, but it stays tall enough to hit with a finger.
         modifier = Modifier.weight(1f).height(56.dp),
-        thumb = { Box(Modifier.size((thickness + 8f).dp).background(Green, CircleShape)) },
+        thumb = { Box(Modifier.size((thickness + 8f).dp).background(Green.copy(alpha = opacity), CircleShape)) },
         track = { state ->
-            Box(Modifier.fillMaxWidth().height(thickness.dp).background(Color.White.copy(alpha = .28f), CircleShape)) {
-                Box(Modifier.fillMaxWidth(state.value.coerceIn(0f, 1f)).fillMaxHeight().background(Green, CircleShape))
+            Box(Modifier.fillMaxWidth().height(thickness.dp).background(Color.White.copy(alpha = .28f * opacity), CircleShape)) {
+                Box(Modifier.fillMaxWidth(state.value.coerceIn(0f, 1f)).fillMaxHeight().background(Green.copy(alpha = opacity), CircleShape))
             }
         }
     )
