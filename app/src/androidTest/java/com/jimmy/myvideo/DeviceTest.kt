@@ -294,6 +294,8 @@ class DeviceTest {
                 val (x, y) = waitFor("位置") { place }.trim('"').split(' ').map { it.toInt() }
                 val point = "${at[0] + x} ${at[1] + y}"
                 automation.executeShellCommand(if (long) "input swipe $point $point 900" else "input tap $point").close()
+                // The finger has to be up again before the next touch.
+                if (long) Thread.sleep(2000)
             }
             fun choose(text: String) {
                 // The system's own search by text does not look into Compose.
@@ -321,7 +323,6 @@ class DeviceTest {
 
             // Long press on a link, also one to another site and one around a picture.
             tap("cover", long = true)
-            Thread.sleep(1500)
             screenshot("link")
             choose("在背景開新頁")
             waitFor("背景的新頁", 30) { browser.tabs.firstOrNull { it.url.startsWith("http://localhost:") } }
