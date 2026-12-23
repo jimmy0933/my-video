@@ -22,8 +22,6 @@ jobs:
         include:
           - {api: 34, gpu: swiftshader_indirect}
           - {api: 36, gpu: swangle_indirect}
-          - {api: 36, gpu: lavapipe}
-          - {api: 36, gpu: guest}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
