@@ -180,4 +180,40 @@ class DeviceTest {
             download(stream, 8..9)
         }
     }
+
+    @Test fun adsAreBlocked() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var browser: Browser
+            scenario.onActivity {
+                browser = it.browser
+                browser.setAdBlocking(true)
+                browser.setPopupBlocking(true)
+                browser.allowAds("127.0.0.1", false)
+                browser.open(url("/ads.html"))
+            }
+            val tab = browser.active!!
+            fun ask(script: String): String {
+                var answer: String? = null
+                scenario.onActivity { tab.webView!!.evaluateJavascript(script) { answer = it } }
+                return waitFor("網頁回答") { answer }
+            }
+            fun state() = ask("document.readyState==='complete' ? adState + ' ' + document.querySelector('ins').offsetHeight : ''").trim('"')
+
+            waitFor("廣告被擋") { if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) state().takeIf { it == "blocked 0" }
+                else state().takeIf { it.startsWith("blocked") } }
+            val tabs = browser.tabs.size
+            assertEquals("null", ask("window.open('http://pop.example/')"))
+            ask("document.getElementById('other').click()")
+            Thread.sleep(1500)
+            assertEquals(tabs, browser.tabs.size)
+
+            scenario.onActivity { browser.allowAds("127.0.0.1", true) }
+            waitFor("此網站不擋") { state().takeIf { it == "requested 120" } }
+            scenario.onActivity { browser.allowAds("127.0.0.1", false) }
+            waitFor("恢復阻擋") { state().takeIf { it.startsWith("blocked") } }
+            scenario.onActivity { it.page = Page.SETTINGS }
+            screenshot("settings")
+        }
+    }
 }

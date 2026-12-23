@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
@@ -27,6 +28,7 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 
 /** One browser tab: its WebView (created when first shown) and what was seen on its page. */
 class BrowserTab(
@@ -50,6 +52,25 @@ class BrowserTab(
     private val sources = ConcurrentHashMap<String, MediaSource>()
     private val activity get() = browser.activity
 
+    /** Host of the page in the address bar; read by the request thread. */
+    @Volatile private var pageHost = ""
+    private var adScript: ScriptHandler? = null
+    private val opener: String = openedBy?.pageHost.orEmpty()
+
+    private fun isAd(host: String?): Boolean {
+        val page = pageHost.ifEmpty { opener }
+        return host != null && browser.adBlock && !AdFilter.allowed(page, browser.adSites) &&
+            AdFilter.site(host) != AdFilter.site(page) && AdFilter.blocks(host)
+    }
+
+    /** Puts the current ad settings into the page; takes effect with the next page load. */
+    fun applyAdScript() {
+        val view = webView ?: return
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        adScript?.remove()
+        adScript = if (browser.adBlock) WebViewCompat.addDocumentStartJavaScript(view, browser.adScript(), setOf("*")) else null
+    }
+
     val isHome get() = url == BrowserAddress.HOME
 
     fun load(address: String) {
@@ -70,6 +91,7 @@ class BrowserTab(
     fun release() {
         val view = webView ?: return
         webView = null
+        adScript = null
         videos = PageVideos(0f, emptyList())
         canBack = false
         canForward = false
@@ -119,6 +141,7 @@ class BrowserTab(
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return
         when (json.optString("t")) {
             "videos" -> videos = PageScript.decodeVideos(json)
+            "popup" -> json.optString("url").takeIf(BrowserAddress::isWebUrl)?.let { if (browser.active == this) browser.onPopup(it) }
             "media" -> {
                 val address = json.optString("url")
                 val kind = json.optString("kind")
@@ -197,6 +220,13 @@ class BrowserTab(
         if (everyFrame) WebViewCompat.addDocumentStartJavaScript(view, PageScript.WATCH, setOf("*"))
         else AppLog.log("瀏覽器", "WebView 版本較舊，無法偵測嵌入式播放器的位置")
 
+        applyAdScript()
+        // Older WebViews: the main page only, once it has started.
+        fun scripts(v: WebView) {
+            v.evaluateJavascript(PageScript.WATCH, null)
+            if (browser.adBlock) v.evaluateJavascript(browser.adScript(), null)
+        }
+
         view.setDownloadListener { address, _, _, mime, _ ->
             val kind = MediaUrl.kindOfMime(mime.orEmpty()) ?: MediaUrl.kind(address)
             if (kind != null) {
@@ -207,8 +237,10 @@ class BrowserTab(
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val address = request.url.toString()
-                if (request.isForMainFrame) requestedAt = System.currentTimeMillis()
-                if (browser.adBlock && !request.isForMainFrame && AdFilter.blocks(request.url.host))
+                if (request.isForMainFrame) {
+                    requestedAt = System.currentTimeMillis()
+                    pageHost = request.url.host.orEmpty()
+                } else if (isAd(request.url.host))
                     return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
                 if (request.method == "GET" && !request.isForMainFrame)
                     MediaUrl.kind(address)?.let { add(address, it, "", agent, request.requestHeaders) }
@@ -219,12 +251,20 @@ class BrowserTab(
                 val scheme = request.url.scheme?.lowercase()
                 // intent://, market:// ... would leave the app; ads use them without asking.
                 if (scheme != "http" && scheme != "https") return scheme != "about" && scheme != "blob" && scheme != "data"
-                return request.isForMainFrame && browser.adBlock && AdFilter.blocks(request.url.host)
+                if (!request.isForMainFrame || !isAd(request.url.host)) return false
+                AppLog.log("廣告", "已阻擋 " + request.url.host)
+                // A window that was only opened for an ad goes away again.
+                if (openedBy != null && !v.canGoBack() && pageHost.isEmpty()) v.post { browser.close(this@BrowserTab) }
+                browser.message("已阻擋廣告網頁：" + request.url.host)
+                return true
             }
 
             override fun onPageStarted(v: WebView, address: String, favicon: Bitmap?) {
                 forget()
-                if (address != "about:blank") url = address
+                if (address != "about:blank") {
+                    url = address
+                    pageHost = android.net.Uri.parse(address).host.orEmpty()
+                }
             }
 
             override fun doUpdateVisitedHistory(v: WebView, address: String, isReload: Boolean) {
@@ -235,7 +275,7 @@ class BrowserTab(
             }
 
             override fun onPageFinished(v: WebView, address: String) {
-                if (!everyFrame) v.evaluateJavascript(PageScript.WATCH, null)
+                if (!everyFrame) scripts(v)
                 canBack = v.canGoBack()
                 canForward = v.canGoForward()
                 v.title?.takeIf { it.isNotBlank() }?.let { title = it }
@@ -254,7 +294,7 @@ class BrowserTab(
         view.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(v: WebView, value: Int) {
                 progress = value
-                if (!everyFrame && value > 30) v.evaluateJavascript(PageScript.WATCH, null)
+                if (!everyFrame && value > 30) scripts(v)
             }
 
             override fun onReceivedTitle(v: WebView, value: String?) {
@@ -294,14 +334,26 @@ class Browser(val activity: ComponentActivity) {
         private set
     var fullscreen by mutableStateOf<Fullscreen?>(null)
         private set
-    @Volatile var adBlock = Settings.adBlock(activity)
+    var adBlock by mutableStateOf(Settings.adBlock(activity))
+        private set
+    var popupBlock by mutableStateOf(Settings.popupBlock(activity))
+        private set
+    /** Sites (see AdFilter.site) on which ads are left alone. */
+    var adSites by mutableStateOf(Settings.adSites(activity))
+        private set
 
     var onDetect: (DetectRequest) -> Unit = {}
     var onMessage: (String) -> Unit = {}
+    /** A pop-up window was stopped; the user may still want it. */
+    var onPopup: (String) -> Unit = {}
 
     fun message(text: String) = onMessage(text)
 
     init {
+        thread(name = "ad-hosts") {
+            runCatching { AdFilter.load(activity.assets.open("adhosts.bin")) }
+                .onFailure { AppLog.log("廣告", "無法讀取廣告清單 " + it.message) }
+        }
         BrowserStore.tabs(activity).take(MAX_TABS).forEach { tabs += BrowserTab(this, it.url, it.title) }
         if (tabs.isEmpty()) tabs += BrowserTab(this, BrowserAddress.HOME, "新分頁")
         select(tabs.getOrElse(BrowserStore.activeTab(activity)) { tabs.first() })
@@ -385,9 +437,32 @@ class Browser(val activity: ComponentActivity) {
         current.callback.onCustomViewHidden()
     }
 
+    fun adScript() = AdScript.build(popupBlock, adSites)
+
     fun setAdBlocking(on: Boolean) {
         adBlock = on
         Settings.setAdBlock(activity, on)
+        adSettingsChanged()
+    }
+
+    fun setPopupBlocking(on: Boolean) {
+        popupBlock = on
+        Settings.setPopupBlock(activity, on)
+        adSettingsChanged()
+    }
+
+    fun allowsAds(url: String) = AdFilter.allowed(android.net.Uri.parse(url).host.orEmpty(), adSites)
+
+    fun allowAds(site: String, on: Boolean) {
+        adSites = if (on) adSites + site else adSites - site
+        Settings.setAdSites(activity, adSites)
+        adSettingsChanged()
+    }
+
+    /** Pages in memory follow the new setting; the one on screen is loaded again. */
+    private fun adSettingsChanged() {
+        tabs.forEach { it.applyAdScript() }
+        active?.webView?.reload()
     }
 
     fun pause() { active?.webView?.onPause() }

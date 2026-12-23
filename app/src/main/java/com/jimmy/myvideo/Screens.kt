@@ -235,7 +235,6 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var folder by remember { mutableStateOf(Settings.folderLabel(context)) }
-    var adBlock by remember { mutableStateOf(browser.adBlock) }
     BackHandler(onBack = onBack)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) scope.launch {
@@ -263,17 +262,32 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
             Text(title, fontWeight = FontWeight.Bold)
             content()
         }
+        section("擋廣告") {
+            @Composable
+            fun option(title: String, detail: String, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) = Row(
+                Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(title)
+                    Text(detail, color = Soft)
+                }
+                Switch(on, change, enabled = enabled)
+            }
+            option("阻擋廣告", "攔截廣告與追蹤網域，並隱藏廣告空白區塊。", browser.adBlock) { browser.setAdBlocking(it) }
+            option("阻擋彈出視窗", "點播放時不再跳出其他網站。", browser.adBlock && browser.popupBlock, browser.adBlock) {
+                browser.setPopupBlocking(it)
+            }
+            Text("網站不能正常播放時，可在該網頁的「⋮」選單選「此網站不擋廣告」。", color = Soft, modifier = Modifier.padding(top = 10.dp))
+            for (site in browser.adSites.sorted()) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("不擋：$site", Modifier.weight(1f))
+                TextButton({ browser.allowAds(site, false) }) { Text("移除") }
+            }
+        }
         section("下載位置") {
             Text(folder, color = Soft)
             Row {
                 TextButton({ picker.launch(null) }) { Text("選擇資料夾") }
                 TextButton({ Settings.setFolder(context, null); folder = Settings.folderLabel(context) }) { Text("恢復預設") }
-            }
-        }
-        section("廣告阻擋") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("攔截常見廣告網域。網站不能正常播放時可以關閉。", Modifier.weight(1f), color = Soft)
-                Switch(adBlock, { adBlock = it; browser.setAdBlocking(it) })
             }
         }
         section("瀏覽資料") {

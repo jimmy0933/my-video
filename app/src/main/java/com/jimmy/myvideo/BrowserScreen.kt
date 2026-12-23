@@ -164,6 +164,14 @@ private fun Toolbar(
                 entry(if (saved) "移除書籤" else "加入書籤", !tab.isHome) {
                     browser.message(if (BrowserStore.toggleBookmark(context, tab.url, tab.title)) "已加入書籤" else "已移除書籤")
                 }
+                if (browser.adBlock && !tab.isHome) {
+                    val site = AdFilter.site(android.net.Uri.parse(tab.url).host.orEmpty())
+                    val allowed = browser.allowsAds(tab.url)
+                    entry(if (allowed) "恢復擋此網站廣告" else "此網站不擋廣告", site.isNotEmpty()) {
+                        browser.allowAds(site, !allowed)
+                        browser.message(if (allowed) "已恢復阻擋 $site 的廣告" else "$site 不再阻擋廣告")
+                    }
+                }
                 HorizontalDivider()
                 entry("首頁") { tab.load(BrowserAddress.HOME); browser.saveTabs() }
                 entry("新分頁") { browser.open() }

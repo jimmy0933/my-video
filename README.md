@@ -6,7 +6,8 @@
 ## 功能
 
 - 首頁與網址列可直接輸入關鍵字用 Google 搜尋（可選「只找影片」），或輸入任何網址
-- 多分頁瀏覽、書籤、瀏覽紀錄、常見廣告網域阻擋（預設開啟，可在設定關閉）
+- 多分頁瀏覽、書籤、瀏覽紀錄
+- **擋廣告**（設定頁可開關，預設開啟）：約 9 萬個廣告與追蹤網域、廣告空白區塊、彈出視窗；網站不能正常播放時，可從「⋮」選單讓該網站不擋廣告
 - **播放中的影片右上角有下載按鈕**：支援一般頁面、嵌入式播放器（跨網域 iframe）與網頁全螢幕
 - 選擇畫質：顯示解析度、格式、長度與大小；同頁有多部影片時，依長度辨識正在播放的那一部
 - 下載管理：背景下載（同時 2 部）、暫停、續傳、內建播放器、分享、刪除
@@ -38,11 +39,15 @@ gradle :app:testDebugUnitTest :app:assembleDebug
 `KEY_ALIAS`、`KEY_PASSWORD`（可使用與 myX 相同的一組）。未設定時仍會發佈可安裝的 APK，但使用臨時金鑰，
 之後更新必須先解除安裝。
 
+廣告清單 `adhosts.bin` 由 [StevenBlack/hosts](https://github.com/StevenBlack/hosts)（MIT）產生，更新方式：
+`python3 tools/update-ad-hosts.py`。
+
 ## 程式結構
 
 | 檔案 | 用途 |
 | --- | --- |
 | `PageScript.kt` | 在每個 frame 觀察已播放的影片位置與串流來源，不改動頁面內容 |
+| `AdBlock.kt` | 廣告網域比對、隱藏廣告區塊、阻擋彈出視窗 |
 | `BrowserTab.kt` | WebView 分頁、攔截媒體請求與其標頭 |
 | `MediaUrl.kt`、`Hls.kt`、`Dash.kt`、`Resolver.kt` | 辨識來源、解析播放清單、列出畫質 |
 | `Fetcher.kt`、`Remuxer.kt`、`VideoSaver.kt`、`DownloadService.kt` | 續傳下載、合併 MP4、儲存 |

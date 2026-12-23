@@ -48,4 +48,23 @@ class AddressTest {
         assertFalse(AdFilter.blocks("notdoubleclick.net"))
         assertFalse(AdFilter.blocks("example.com"))
     }
+
+    @Test fun adListInTheApp() {
+        assertFalse(AdFilter.blocks("region1.google-analytics.com"))
+        AdFilter.load(java.io.File("src/main/assets/adhosts.bin").inputStream())
+        for (ad in listOf("region1.google-analytics.com", "www.googletagmanager.com", "a50.g2.akamai.net", "x.A50.g2.akamai.net."))
+            assertTrue(ad, AdFilter.blocks(ad))
+        for (site in listOf("www.google.com", "accounts.google.com", "vimeo.com", "player.vimeo.com", "cdn.jsdelivr.net",
+            "g2.akamai.net", "imasdk.googleapis.com", "video.twimg.com", "archive.org", "localhost", "127.0.0.1", ""))
+            assertFalse(site, AdFilter.blocks(site))
+        assertFalse(AdFilter.blocks(null))
+    }
+
+    @Test fun adSites() {
+        assertEquals("example.com", AdFilter.site("a.b.Example.com"))
+        assertEquals("example.com.tw", AdFilter.site("www.example.com.tw"))
+        assertEquals("127.0.0.1", AdFilter.site("127.0.0.1"))
+        assertTrue(AdFilter.allowed("m.example.com", setOf("example.com")))
+        assertFalse(AdFilter.allowed("example.org", setOf("example.com")))
+    }
 }

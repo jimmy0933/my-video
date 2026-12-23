@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
 
     internal lateinit var browser: Browser
         private set
-    private var page by mutableStateOf(Page.BROWSER)
+    internal var page by mutableStateOf(Page.BROWSER)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -133,6 +133,13 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
     SideEffect {
         browser.onDetect = ::detect
         browser.onMessage = ::message
+        browser.onPopup = { address ->
+            scope.launch {
+                snackbar.currentSnackbarData?.dismiss()
+                if (snackbar.showSnackbar("已阻擋彈出視窗：" + BrowserAddress.host(address), "開啟", duration = SnackbarDuration.Short)
+                    == SnackbarResult.ActionPerformed) browser.open(address)
+            }
+        }
     }
 
     fun closePicker() { search?.cancel(); picker = null }

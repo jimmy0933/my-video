@@ -38,23 +38,12 @@ object Settings {
 
     fun adBlock(context: Context) = prefs(context).getBoolean("adblock", true)
     fun setAdBlock(context: Context, on: Boolean) = prefs(context).edit().putBoolean("adblock", on).apply()
-}
 
-object AdFilter {
-    private val domains = setOf(
-        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
-        "googletagservices.com", "adnxs.com", "exoclick.com", "exosrv.com",
-        "popads.net", "popcash.net", "propellerads.com", "onclickads.net",
-        "trafficjunky.net", "juicyads.com", "hilltopads.net", "adsterra.com",
-        "adskeeper.com", "ad-maven.com", "galaksion.com", "magsrv.com", "tsyndicate.com",
-        "onclckmn.com", "taboola.com", "outbrain.com", "mgid.com"
-    )
+    fun popupBlock(context: Context) = prefs(context).getBoolean("popupblock", true)
+    fun setPopupBlock(context: Context, on: Boolean) = prefs(context).edit().putBoolean("popupblock", on).apply()
 
-    fun blocks(host: String?): Boolean {
-        var name = host?.lowercase() ?: return false
-        while (true) {
-            if (name in domains) return true
-            name = name.substringAfter('.', "").ifEmpty { return false }
-        }
-    }
+    /** Sites on which ads are left alone. */
+    fun adSites(context: Context): Set<String> = prefs(context).getStringSet("adsites", null).orEmpty().toSet()
+    fun setAdSites(context: Context, sites: Set<String>) =
+        prefs(context).edit().putStringSet("adsites", sites.toSet()).apply()
 }
