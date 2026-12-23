@@ -296,8 +296,11 @@ class DeviceTest {
                 automation.executeShellCommand(if (long) "input swipe $point $point 900" else "input tap $point").close()
             }
             fun choose(text: String) {
-                val node = waitFor("選項 $text", 30) {
-                    automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)?.firstOrNull { it.text?.toString() == text } }
+                // The system's own search by text does not look into Compose.
+                fun find(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? =
+                    if (node == null || node.text?.toString() == text) node
+                    else (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
+                val node = waitFor("選項 $text", 30) { find(automation.rootInActiveWindow) }
                 val area = android.graphics.Rect().also(node::getBoundsInScreen)
                 automation.executeShellCommand("input tap ${area.centerX()} ${area.centerY()}").close()
             }
