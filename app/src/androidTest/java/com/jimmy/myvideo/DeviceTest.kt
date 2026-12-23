@@ -44,6 +44,8 @@ class DeviceTest {
                             "m3u8" -> "application/vnd.apple.mpegurl"
                             "mpd" -> "application/dash+xml"
                             "ts" -> "video/mp2t"
+                            "png" -> "image/png"
+                            "webm" -> "video/webm"
                             else -> "video/mp4"
                         })
                     val range = request.getHeader("Range")?.let { Regex("bytes=(\\d+)-(\\d*)").find(it) }
@@ -290,5 +292,46 @@ class DeviceTest {
             waitFor("同站的新分頁", 30) { browser.active?.takeIf { it != tab && it.url.endsWith("/index.html") } }
             assertEquals(tabs + 1, browser.tabs.size)
         }
+    }
+
+    /** Downloads [path] and returns the finished (or failed) entry. */
+    private fun fetch(kind: String, path: String): DownloadRecord {
+        val choice = resolve(kind, path)
+        DownloadStore.init(context)
+        val id = DownloadStore.add(context, choice.copy(title = path.trim('/').replace('/', ' ')), url("/")).id
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.start(context, id) }
+        return waitFor("下載 $path", 60) { DownloadStore.get(id)!!.takeIf { it.state == State.DONE || it.state == State.FAILED } }
+    }
+
+    /** Opens the newest download like a user does and looks whether the picture is really on the screen. */
+    private fun colorsInPlayer(name: String): Int {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val intent = android.content.Intent(context, MainActivity::class.java).putExtra(MainActivity.OPEN_DOWNLOADS, true)
+        ActivityScenario.launch<MainActivity>(intent).use {
+            Thread.sleep(2500)
+            val density = context.resources.displayMetrics.density
+            automation.executeShellCommand("input tap ${(150 * density).toInt()} ${(110 * density).toInt()}").close()
+            Thread.sleep(3000)
+            screenshot("play-$name")
+            val picture = automation.takeScreenshot().copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+            val y = picture.height / 2
+            return (0 until picture.width step 4).map { x -> picture.getPixel(x, y) and 0xE0E0E0 }.distinct().size
+        }
+    }
+
+    @Test fun commonFormatsPlay() {
+        val report = mutableListOf<String>()
+        for ((kind, path) in listOf("file" to "/movie_180p.mp4", "hls" to "/ts/v.m3u8", "hls" to "/mask/m.m3u8",
+            "hls" to "/hevc/m.m3u8", "hls" to "/mp3/m.m3u8", "hls" to "/mp3/ac3.m3u8", "file" to "/vp9/v.webm")) {
+            val name = path.trim('/').replace('/', '-').substringBeforeLast('.')
+            report += name + ": " + runCatching {
+                val item = fetch(kind, path)
+                if (item.state != State.DONE) "FAILED " + item.message
+                else (if (colorsInPlayer(name) >= 4) "ok " else "BLACK ") + item.uri + " " + item.message
+            }.getOrElse { "ERROR " + it.message?.take(300) }
+        }
+        val text = report.joinToString("\n")
+        android.util.Log.i("FORMATS", text)
+        assertTrue(text + "\n" + AppLog.read(context).takeLast(6000), report.all { ": ok " in it })
     }
 }
