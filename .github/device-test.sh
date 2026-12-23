@@ -8,6 +8,8 @@ adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 # A fresh system still restarts things; the connection drops for a moment then.
 sleep 20
 adb wait-for-device
+# The system's one-time hint about full screen would lie over the first video.
+adb shell settings put secure immersive_mode_confirmations confirmed
 adb logcat -G 16M
 adb logcat > $out/logcat.txt &
 failed=0

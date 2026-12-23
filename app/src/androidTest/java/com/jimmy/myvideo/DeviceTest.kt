@@ -399,10 +399,23 @@ class DeviceTest {
             if (node == null || node.contentDescription?.toString() == description) return node
             return (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
         }
-        waitFor("按鈕 $description") {
-            val found = find(automation.rootInActiveWindow)
-            if (found == null) { automation.executeShellCommand("input tap 20 300").close(); Thread.sleep(700) }
-            found
+        fun tree(node: android.view.accessibility.AccessibilityNodeInfo?): String = if (node == null) "-" else
+            listOfNotNull(node.text, node.contentDescription).joinToString("/") + (0 until node.childCount).joinToString("") { " " + tree(node.getChild(it)) }
+        var seen = ""
+        try {
+            waitFor("按鈕 $description", 30) {
+                val root = automation.rootInActiveWindow
+                val found = find(root)
+                if (found == null) {
+                    seen = root?.packageName.toString() + ": " + tree(root)
+                    automation.executeShellCommand("input tap 20 300").close()
+                    Thread.sleep(700)
+                }
+                found
+            }
+        } catch (e: Throwable) {
+            screenshot("press-failed")
+            throw AssertionError("$description: $seen", e)
         }.let { node ->
             val area = android.graphics.Rect().also(node::getBoundsInScreen)
             automation.executeShellCommand("input tap ${area.centerX()} ${area.centerY()}").close()
