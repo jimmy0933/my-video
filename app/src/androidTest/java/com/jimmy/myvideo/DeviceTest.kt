@@ -392,6 +392,48 @@ class DeviceTest {
         assertTrue("$what $from -> $to\n" + AppLog.report(context).takeLast(5000), from >= 0 && to - from > 5000)
     }
 
+    /** Presses the button with this description, with a tap for the controls if they are hidden. */
+    private fun press(description: String) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun find(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+            if (node == null || node.contentDescription?.toString() == description) return node
+            return (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
+        }
+        waitFor("按鈕 $description") {
+            val found = find(automation.rootInActiveWindow)
+            if (found == null) { automation.executeShellCommand("input tap 20 300").close(); Thread.sleep(700) }
+            found
+        }.let { node ->
+            val area = android.graphics.Rect().also(node::getBoundsInScreen)
+            automation.executeShellCommand("input tap ${area.centerX()} ${area.centerY()}").close()
+        }
+    }
+
+    /** The timeline settings take effect in the player. */
+    @Test fun timelineSettings() {
+        val before = Settings.barThickness(context) to Settings.barOffset(context)
+        try {
+            Settings.setBar(context, 12f, 120f)
+            assertEquals(State.DONE, fetch("file", "/movie_180p.mp4").state)
+            withNewestInPlayer { scenario ->
+                Thread.sleep(1500)
+                scenario.onActivity { currentPlayer!!.pause() }
+                Thread.sleep(1000)
+                screenshot("bar-player")
+                press("播放")
+                scenario.onActivity { it.onBackPressedDispatcher.onBackPressed(); it.page = Page.SETTINGS }
+                Thread.sleep(1500)
+                InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("input swipe 160 560 160 240 600").close()
+                Thread.sleep(1500)
+                screenshot("bar-settings")
+            }
+            Settings.setBar(context, 99f, -5f)
+            assertEquals(14f to 0f, Settings.barThickness(context) to Settings.barOffset(context))
+        } finally {
+            Settings.setBar(context, before.first, before.second)
+        }
+    }
+
     /** A film of realistic size: short clips fit into the player's buffer and hide a starving player. */
     @Test fun longVideoKeepsPlaying() {
         val item = fetch("hls", "/long/video.m3u8", 240)
@@ -402,6 +444,11 @@ class DeviceTest {
             assertRuns(scenario, "start")
             scenario.onActivity { currentPlayer!!.seekTo(300_000) }
             assertRuns(scenario, "middle")
+            fun wanted(): Boolean { var p = false; scenario.onActivity { p = currentPlayer!!.playWhenReady }; return p }
+            press("暫停")
+            waitFor("暫停") { (!wanted()).takeIf { it } }
+            press("播放")
+            waitFor("播放") { wanted().takeIf { it } }
         }
     }
 

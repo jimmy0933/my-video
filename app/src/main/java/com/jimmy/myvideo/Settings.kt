@@ -46,4 +46,12 @@ object Settings {
     fun adSites(context: Context): Set<String> = prefs(context).getStringSet("adsites", null).orEmpty().toSet()
     fun setAdSites(context: Context, sites: Set<String>) =
         prefs(context).edit().putStringSet("adsites", sites.toSet()).apply()
+
+    /** Timeline of the player, in dp: how thick, and how far above the bottom of the screen. */
+    val BAR_THICKNESS = 2f..14f
+    val BAR_OFFSET = 0f..160f
+    fun barThickness(context: Context) = prefs(context).getFloat("barthickness", 4f).coerceIn(BAR_THICKNESS)
+    fun barOffset(context: Context) = prefs(context).getFloat("baroffset", 0f).coerceIn(BAR_OFFSET)
+    fun setBar(context: Context, thickness: Float, offset: Float) = prefs(context).edit()
+        .putFloat("barthickness", thickness.coerceIn(BAR_THICKNESS)).putFloat("baroffset", offset.coerceIn(BAR_OFFSET)).apply()
 }

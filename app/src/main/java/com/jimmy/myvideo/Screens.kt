@@ -1,5 +1,9 @@
 package com.jimmy.myvideo
 
+import kotlin.math.roundToInt
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.graphics.Brush
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -233,6 +237,36 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
                 Text("不擋：$site", Modifier.weight(1f))
                 TextButton({ browser.allowAds(site, false) }) { Text("移除") }
             }
+        }
+        section("播放器進度條") {
+            var thickness by remember { mutableFloatStateOf(Settings.barThickness(context)) }
+            var offset by remember { mutableFloatStateOf(Settings.barOffset(context)) }
+            var preview by remember { mutableFloatStateOf(.4f) }
+            var playing by remember { mutableStateOf(true) }
+            fun save() = Settings.setBar(context, thickness, offset)
+            // As high as the bar can go, so that the preview shows the real distances.
+            Box(
+                Modifier.padding(top = 10.dp).fillMaxWidth().height((Settings.BAR_OFFSET.endInclusive + 60).dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Brush.verticalGradient(listOf(Color(0xFF2A3A5E), Color(0xFF05080F))))
+            ) {
+                Text("預覽（實際大小與離底部距離）", Modifier.padding(10.dp), color = Soft, style = MaterialTheme.typography.labelMedium)
+                Box(Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp).padding(bottom = offset.dp)) {
+                    PlayerBar(preview, playing, thickness, { playing = !playing }, { preview = it })
+                }
+            }
+            @Composable
+            fun adjust(title: String, value: Float, range: ClosedFloatingPointRange<Float>, change: (Float) -> Unit) {
+                Row(Modifier.padding(top = 10.dp)) {
+                    Text(title, Modifier.weight(1f))
+                    Text("${value.roundToInt()} dp", color = Soft)
+                }
+                Slider(value, { change(it.roundToInt().toFloat()) }, onValueChangeFinished = ::save, valueRange = range,
+                    modifier = Modifier.semantics { contentDescription = title })
+            }
+            adjust("粗細", thickness, Settings.BAR_THICKNESS) { thickness = it }
+            adjust("位置（離底部距離）", offset, Settings.BAR_OFFSET) { offset = it }
+            TextButton({ thickness = 4f; offset = 0f; save() }) { Text("恢復預設") }
         }
         section("Log") {
             var size by remember { mutableLongStateOf(AppLog.size(context)) }
