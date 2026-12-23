@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -105,7 +104,7 @@ fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (Do
                             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                     }
                     when (item.state) {
-                        State.DONE -> IconButton({ share(context, item) }) { Icon(Icons.Default.Share, "分享", tint = Green) }
+                        State.DONE -> Unit
                         State.PAUSED, State.FAILED -> IconButton({ DownloadService.start(context, item.id) }) {
                             Icon(Icons.Default.PlayArrow, "繼續", tint = Green)
                         }
@@ -136,14 +135,6 @@ fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (Do
             }
         )
     }
-}
-
-private fun share(context: Context, item: DownloadRecord) {
-    val uri = Uri.parse(item.uri)
-    val send = Intent(Intent.ACTION_SEND).setType(context.contentResolver.getType(uri) ?: "video/*")
-        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    send.clipData = ClipData.newRawUri(null, uri)
-    context.startActivity(Intent.createChooser(send, "分享影片"))
 }
 
 private val thumbnails = LruCache<String, Bitmap>(60)
