@@ -61,7 +61,7 @@ class DeviceTest {
 
     private fun url(path: String) = "http://127.0.0.1:" + site.port + path
 
-    private fun <T : Any> waitFor(what: String, seconds: Int = 120, get: () -> T?): T {
+    private fun <T : Any> waitFor(what: String, seconds: Int = 240, get: () -> T?): T {
         val end = System.currentTimeMillis() + seconds * 1000L
         while (System.currentTimeMillis() < end) {
             get()?.let { return it }

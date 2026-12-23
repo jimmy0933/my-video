@@ -78,9 +78,17 @@ class BrowserTab(
         view.destroy()
     }
 
+    /** When the current page was asked for: anything newer already belongs to it. */
+    @Volatile private var requestedAt = 0L
+    private var startedAt = 0L
+
     private fun forget() {
-        sources.clear()
-        sourceCount = 0
+        val now = System.currentTimeMillis()
+        val since = if (requestedAt > startedAt) requestedAt else now
+        startedAt = now
+        // Requests are seen on another thread, possibly before the page start is reported.
+        sources.values.removeAll { it.seenAt < since }
+        sourceCount = sources.size
         videos = PageVideos(0f, emptyList())
     }
 
@@ -181,7 +189,8 @@ class BrowserTab(
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(view, PageScript.BRIDGE, setOf("*")) { _, message, _, _, _ ->
-                message.data?.let(::onMessage)
+                // Pages can send anything here; data throws for messages that are not text.
+                runCatching { message.data }.getOrNull()?.let(::onMessage)
             }
         } else view.addJavascriptInterface(Bridge(), PageScript.BRIDGE)
         val everyFrame = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
@@ -198,6 +207,7 @@ class BrowserTab(
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val address = request.url.toString()
+                if (request.isForMainFrame) requestedAt = System.currentTimeMillis()
                 if (browser.adBlock && !request.isForMainFrame && AdFilter.blocks(request.url.host))
                     return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
                 if (request.method == "GET" && !request.isForMainFrame)
