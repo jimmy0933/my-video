@@ -94,4 +94,19 @@ class AddressTest {
         assertEquals(30_000L, PlayerMath.resume(30_000, 60_000))
         assertEquals(0L, PlayerMath.resume(59_000, 60_000))
     }
+
+    @Test fun aacPacketsAreTakenApart() {
+        fun frame(body: Int): ByteArray {
+            val size = body + 7
+            return byteArrayOf(0xff.toByte(), 0xf1.toByte(), 0x4c, (0x80 or (size shr 11)).toByte(),
+                (size shr 3).toByte(), ((size and 7 shl 5) or 0x1f).toByte(), 0xfc.toByte()) + ByteArray(body) { 5 }
+        }
+        val packet = frame(300) + frame(20) + frame(1000)
+        val found = Adts.frames(java.nio.ByteBuffer.wrap(packet), packet.size)!!
+        assertEquals(listOf(7 to 300, 314 to 20, 341 to 1000), found.map { it.offset to it.size })
+        assertTrue(found.all { it.sampleRate == 48000 })
+        // Ordinary AAC samples and cut-off packets stay as they are.
+        assertNull(Adts.frames(java.nio.ByteBuffer.wrap(ByteArray(300) { 33 }), 300))
+        assertNull(Adts.frames(java.nio.ByteBuffer.wrap(packet), packet.size - 1))
+    }
 }

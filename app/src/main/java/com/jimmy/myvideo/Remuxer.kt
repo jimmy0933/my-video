@@ -9,8 +9,67 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
+/**
+ * AAC in transport streams: Android hands out whole packets of several frames, each still with
+ * its ADTS header. In an MP4 every frame has to be a sample of its own, without that header;
+ * otherwise players decode only the first of them, run out of sound and stand still.
+ */
+object Adts {
+    class Frame(val offset: Int, val size: Int, val sampleRate: Int)
+
+    private val rates = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+
+    /** The frames in the first [length] bytes, or null when this is not exactly a row of ADTS frames. */
+    fun frames(data: ByteBuffer, length: Int): List<Frame>? {
+        fun byte(i: Int) = data.get(i).toInt() and 0xff
+        val found = mutableListOf<Frame>()
+        var at = 0
+        while (at < length) {
+            if (at + 7 > length || byte(at) != 0xff || byte(at + 1) and 0xf6 != 0xf0) return null
+            val header = if (byte(at + 1) and 1 == 0) 9 else 7
+            val size = (byte(at + 3) and 3 shl 11) or (byte(at + 4) shl 3) or (byte(at + 5) shr 5)
+            val rate = rates.getOrNull(byte(at + 2) shr 2 and 15) ?: return null
+            if (size <= header || at + size > length) return null
+            found += Frame(at + header, size - header, rate)
+            at += size
+        }
+        return found.ifEmpty { null }
+    }
+}
+
 /** Puts downloaded stream parts into one seekable MP4 without re-encoding. */
-class Remuxer(private val checkActive: () -> Unit, private val onProgress: (Double) -> Unit) {
+class Remuxer(
+    private val checkActive: () -> Unit,
+    private val setSource: (MediaExtractor, File) -> Unit = { extractor, file -> extractor.setDataSource(file.path) },
+    private val onProgress: (Double) -> Unit
+) {
+    companion object {
+        /** Only for the device test, which needs a file as versions up to 1.0.4 made them. */
+        @Volatile internal var keepPackets = false
+
+        /** True for a file saved by a version that did not take the sound packets apart. */
+        fun needsRepair(context: android.content.Context, uri: android.net.Uri): Boolean = runCatching {
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(context, uri, null)
+                val track = (0 until extractor.trackCount).firstOrNull {
+                    extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_AAC
+                } ?: return false
+                // In a transport stream file this is normal and players know it.
+                context.contentResolver.openInputStream(uri)!!.use { input ->
+                    val head = ByteArray(8)
+                    if (input.read(head) < 8 || String(head, 4, 4, Charsets.ISO_8859_1) != "ftyp") return false
+                }
+                extractor.selectTrack(track)
+                val buffer = ByteBuffer.allocateDirect(1 shl 20)
+                val size = extractor.readSampleData(buffer, 0)
+                size > 0 && Adts.frames(buffer, size) != null
+            } finally {
+                extractor.release()
+            }
+        }.getOrDefault(false)
+    }
+
     private class Track(val out: Int, val audio: Boolean) { var last = -1L }
 
     /** A list of files played one after another. */
@@ -29,7 +88,7 @@ class Remuxer(private val checkActive: () -> Unit, private val onProgress: (Doub
             file = files.getOrNull(++index) ?: return false
             start = at
             end = at
-            extractor = MediaExtractor().apply { setDataSource(file!!.path) }
+            extractor = MediaExtractor().also { setSource(it, file!!) }
             return true
         }
 
@@ -44,7 +103,7 @@ class Remuxer(private val checkActive: () -> Unit, private val onProgress: (Doub
     private fun <T> read(file: File, use: (MediaExtractor) -> T): T {
         val extractor = MediaExtractor()
         try {
-            extractor.setDataSource(file.path)
+            setSource(extractor, file)
             return use(extractor)
         } finally {
             extractor.release()
@@ -64,7 +123,7 @@ class Remuxer(private val checkActive: () -> Unit, private val onProgress: (Doub
         (if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0)
 
     /** Returns a remark for the user, or "". */
-    fun remux(video: List<File>, audio: List<File>, output: File): String {
+    fun remux(video: List<File>, audio: List<File>, output: File, totalBytes: Long = 0L): String {
         var note = ""
         val firsts = video.map { runCatching { first(it, "video/") }.getOrNull() }
         // The longest part is the film itself; short parts in another format are usually ads.
@@ -86,7 +145,7 @@ class Remuxer(private val checkActive: () -> Unit, private val onProgress: (Doub
             Chain(videoFiles, true, audioFiles.isEmpty()),
             if (audioFiles.isNotEmpty()) Chain(audioFiles, false, true) else null
         )
-        val total = (videoFiles + audioFiles).sumOf { it.length() }.coerceAtLeast(1L)
+        val total = maxOf(totalBytes, (videoFiles + audioFiles).sumOf { it.length() }, 1L)
         output.delete()
         val muxer = MediaMuxer(output.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         try {
@@ -144,12 +203,23 @@ class Remuxer(private val checkActive: () -> Unit, private val onProgress: (Doub
                 val track = chain.tracks[extractor.sampleTrackIndex]
                 if (read > 0 && track != null) {
                     var time = chain.time
-                    // MediaMuxer refuses sound that goes back in time.
-                    if (track.audio && time <= track.last) time = track.last + 1
-                    track.last = time
-                    val key = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
-                    info.set(0, read, time, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-                    muxer.writeSampleData(track.out, buffer, info)
+                    val frames = if (track.audio && !keepPackets) Adts.frames(buffer, read) else null
+                    if (frames != null) {
+                        val first = time
+                        frames.forEachIndexed { i, frame ->
+                            time = maxOf(first + i * 1_024_000_000L / frame.sampleRate, track.last + 1)
+                            track.last = time
+                            info.set(frame.offset, frame.size, time, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                            muxer.writeSampleData(track.out, buffer, info)
+                        }
+                    } else {
+                        // MediaMuxer refuses sound that goes back in time.
+                        if (track.audio && time <= track.last) time = track.last + 1
+                        track.last = time
+                        val key = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                        info.set(0, read, time, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                        muxer.writeSampleData(track.out, buffer, info)
+                    }
                     chain.end = maxOf(chain.end, time)
                     written += read
                 }
@@ -168,7 +238,9 @@ class Remuxer(private val checkActive: () -> Unit, private val onProgress: (Doub
     }
 
     fun verify(file: File) {
-        val video = runCatching { first(file, "video/") }.getOrNull()
+        val video = runCatching {
+            Remuxer(checkActive) {}.first(file, "video/")
+        }.getOrNull()
         if (video == null || abs(video.second) > 60_000_000L) throw IOException("影片檔沒有可播放的影像")
     }
 }

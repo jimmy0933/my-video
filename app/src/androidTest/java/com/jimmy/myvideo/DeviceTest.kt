@@ -90,6 +90,22 @@ class DeviceTest {
         result.choices.first()
     }
 
+    /** AAC frames in the file times their length; less than the film means the player will starve. */
+    private fun secondsOfSound(uri: Uri): Double {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, uri, null)
+            val track = (0 until extractor.trackCount).first {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") }
+            extractor.selectTrack(track)
+            var frames = 0
+            while (extractor.sampleTime >= 0) { frames++; if (!extractor.advance()) break }
+            return frames * 1024.0 / extractor.getTrackFormat(track).getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        } finally {
+            extractor.release()
+        }
+    }
+
     /** Downloads, then checks that the saved file has picture, sound and the right length. */
     private fun download(choice: StreamChoice, seconds: IntRange, original: String? = null): DownloadRecord {
         DownloadStore.init(context)
@@ -108,6 +124,8 @@ class DeviceTest {
         val types = (0 until extractor.trackCount).map { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!! }
         extractor.release()
         assertEquals(types.toString(), listOf("audio", "video"), types.map { it.substringBefore('/') }.sorted())
+        val sound = secondsOfSound(uri)
+        assertTrue("sound for $sound s", sound >= seconds.first - 1.0)
         val retriever = MediaMetadataRetriever()
         retriever.setDataSource(context, uri)
         val length = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toInt() / 1000
@@ -352,28 +370,52 @@ class DeviceTest {
         assertTrue(text + "\n" + AppLog.read(context).takeLast(6000), report.all { ": ok " in it })
     }
 
-    /** A film of realistic size: short clips fit into the player's buffer and hide a bad file layout. */
-    @Test fun longVideoKeepsPlaying() {
-        val item = fetch("hls", "/long/video.m3u8", 240)
-        assertEquals(item.message, State.DONE, item.state)
+    private fun <T> withNewestInPlayer(use: (ActivityScenario<MainActivity>) -> T): T {
         val intent = android.content.Intent(context, MainActivity::class.java).putExtra(MainActivity.OPEN_DOWNLOADS, true)
-        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+        return ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             Thread.sleep(2500)
             val density = context.resources.displayMetrics.density
             InstrumentationRegistry.getInstrumentation().uiAutomation
                 .executeShellCommand("input tap ${(150 * density).toInt()} ${(110 * density).toInt()}").close()
-            fun position(): Long { var p = -1L; scenario.onActivity { p = currentPlayer?.currentPosition ?: -1L }; return p }
-            fun runs(what: String) {
-                Thread.sleep(6000)
-                val from = position()
-                Thread.sleep(8000)
-                val to = position()
-                screenshot("long-" + what)
-                assertTrue("$what $from -> $to\n" + AppLog.report(context).takeLast(5000), from >= 0 && to - from > 5000)
-            }
-            runs("start")
-            scenario.onActivity { currentPlayer!!.seekTo(300_000) }
-            runs("middle")
+            use(scenario)
         }
+    }
+
+    private fun assertRuns(scenario: ActivityScenario<MainActivity>, what: String) {
+        fun position(): Long { var p = -1L; scenario.onActivity { p = currentPlayer?.currentPosition ?: -1L }; return p }
+        Thread.sleep(6000)
+        val from = position()
+        Thread.sleep(8000)
+        val to = position()
+        screenshot("long-" + what)
+        assertTrue("$what $from -> $to\n" + AppLog.report(context).takeLast(5000), from >= 0 && to - from > 5000)
+    }
+
+    /** A film of realistic size: short clips fit into the player's buffer and hide a starving player. */
+    @Test fun longVideoKeepsPlaying() {
+        val item = fetch("hls", "/long/video.m3u8", 240)
+        assertEquals(item.message, State.DONE, item.state)
+        val sound = secondsOfSound(Uri.parse(item.uri))
+        assertTrue("sound for $sound s", sound > 598)
+        withNewestInPlayer { scenario ->
+            assertRuns(scenario, "start")
+            scenario.onActivity { currentPlayer!!.seekTo(300_000) }
+            assertRuns(scenario, "middle")
+        }
+    }
+
+    /** Files of version 1.0.4 and before have their sound in packets; opening one repairs it. */
+    @Test fun oldDownloadIsRepaired() {
+        Remuxer.keepPackets = true
+        val old = try { fetch("hls", "/long/video.m3u8", 240) } finally { Remuxer.keepPackets = false }
+        assertEquals(old.message, State.DONE, old.state)
+        assertTrue(Remuxer.needsRepair(context, Uri.parse(old.uri)))
+        withNewestInPlayer {
+            val fixed = waitFor("修復", 180) { DownloadStore.get(old.id)!!.takeIf { it.uri != old.uri && it.state == State.DONE } }
+            assertEquals("已修復", fixed.message)
+            assertTrue(!Remuxer.needsRepair(context, Uri.parse(fixed.uri)))
+            assertTrue(secondsOfSound(Uri.parse(fixed.uri)) > 598)
+        }
+        withNewestInPlayer { assertRuns(it, "repaired") }
     }
 }

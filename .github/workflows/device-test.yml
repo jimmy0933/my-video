@@ -47,6 +47,7 @@ jobs:
           api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
+          ram-size: 4096M
           disable-animations: true
           # The emulator's own H.264 decoder can take the whole emulator down; Android's is used instead.
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder

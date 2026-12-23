@@ -248,14 +248,18 @@ class DownloadService : Service() {
         AppLog.log("轉檔", "開始 " + item.title + "：" + MediaCheck.describe(this, old))
         try {
             requireSpace(item.bytes)
-            Converter.convert(this, listOf(old), emptyList(), target, true) { status("轉檔中", (it * 95).toInt(), null) }
+            val repair = Remuxer.needsRepair(this, old)
+            if (repair) Remuxer(checkActive, { extractor, _ -> extractor.setDataSource(this, old, null) }) {
+                status("修復中", (it * 95).toInt(), null)
+            }.remux(listOf(target), emptyList(), target, item.bytes)
+            else Converter.convert(this, listOf(old), emptyList(), target, true) { status("轉檔中", (it * 95).toInt(), null) }
             Remuxer(checkActive) {}.verify(target)
             val size = target.length()
             requireSpace(size)
             val uri = VideoSaver.save(this, item, target, "mp4", checkActive) { status("儲存到手機", 95 + (it * 4).toInt(), null) }
             if (DownloadStore.get(item.id) == null) return VideoSaver.delete(this, uri)
             DownloadStore.patch(this, item.id) {
-                it.copy(state = State.DONE, converting = false, progress = 100, message = "已轉成 H.264 MP4",
+                it.copy(state = State.DONE, converting = false, progress = 100, message = if (repair) "已修復" else "已轉成 H.264 MP4",
                     bytes = size, uri = uri.toString(), extension = "mp4")
             }
             VideoSaver.delete(this, old)

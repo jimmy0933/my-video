@@ -46,10 +46,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /** Arithmetic of the player gestures, as in my-player. */
@@ -154,6 +155,13 @@ fun PlayerScreen(
             currentPlayer = null
             savePosition()
             player.release()
+        }
+    }
+    LaunchedEffect(item.uri) {
+        if (withContext(Dispatchers.IO) { Remuxer.needsRepair(context, Uri.parse(item.uri)) }) {
+            DownloadService.convert(context, item.id)
+            message("這部影片由舊版下載，正在修復聲音，不用重新下載；完成後就能播放")
+            onClose()
         }
     }
     DisposableEffect(Unit) {
