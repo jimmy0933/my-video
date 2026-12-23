@@ -1,4 +1,4 @@
 <!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>彈出視窗</title><style>a,button{display:block;width:280px;height:60px;margin:6px;background:#ddd;border:0}</style><body style="margin:0">
-<a id=cover target=_blank>別的網站</a><button id=blank>先開空白再跳轉</button><a id=go target=_blank>同站轉址到別的網站</a><a id=own target=_blank href="/index.html">同一個網站</a>
+<a id=cover target=_blank>別的網站</a><button id=blank>先開空白再跳轉</button><a id=go target=_blank>同站轉址到別的網站</a><a id=own target=_blank href="/index.html">同一個網站</a><a id=picture href="/idle.html"><img alt="" width=280 height=60 src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E"></a>
 <script>var ad='http://localhost:'+location.port+'/ads.html';cover.href=ad;go.href='/go?'+encodeURIComponent(ad);
 blank.onclick=function(){var w=window.open('about:blank');setTimeout(function(){if(w)w.location=ad},50)}</script>

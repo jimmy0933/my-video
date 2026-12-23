@@ -108,6 +108,7 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
     var search by remember { mutableStateOf<Job?>(null) }
     var playing by remember { mutableStateOf<DownloadRecord?>(null) }
     val fullscreen = browser.fullscreen
+    var link by remember { mutableStateOf<PageLink?>(null) }
     var pageHeld by remember { mutableStateOf(false) }
 
     fun message(text: String) { scope.launch { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar(text) } }
@@ -136,6 +137,7 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
         browser.onSearch = { search?.cancel(); picker = Picker(it) }
         browser.onDetect = ::detect
         browser.onMessage = ::message
+        browser.onLink = { link = it }
         browser.onPopup = { address ->
             scope.launch {
                 snackbar.currentSnackbarData?.dismiss()
@@ -227,6 +229,33 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
                         }
                     }
                 }
+            }
+            link?.let { pressed ->
+                @Composable
+                fun choice(text: String, act: () -> Unit) = TextButton({ link = null; act() }, Modifier.fillMaxWidth()) {
+                    Text(text, Modifier.fillMaxWidth())
+                }
+                AlertDialog(
+                    onDismissRequest = { link = null },
+                    title = if (pressed.text.isBlank()) null else ({
+                        Text(pressed.text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    }),
+                    text = {
+                        Column {
+                            Text(pressed.url, color = Soft, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.height(8.dp))
+                            choice("另開新頁") { browser.openLink(pressed, true) }
+                            choice("在背景開新頁") { browser.openLink(pressed, false); message("已在背景開新頁") }
+                            choice("複製連結") {
+                                context.getSystemService(android.content.ClipboardManager::class.java)
+                                    .setPrimaryClip(android.content.ClipData.newPlainText("連結", pressed.url))
+                                message("已複製連結")
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton({ link = null }) { Text("取消") } }
+                )
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
         }

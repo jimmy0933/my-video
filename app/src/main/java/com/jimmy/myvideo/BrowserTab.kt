@@ -249,6 +249,22 @@ class BrowserTab(
         fun postMessage(text: String) { activity.runOnUiThread { onMessage(text) } }
     }
 
+    /** Long press: true when there is a link under the finger, which is then offered to the user. */
+    private fun onLongPress(view: WebView): Boolean {
+        val hit = view.hitTestResult
+        if (hit.type != WebView.HitTestResult.SRC_ANCHOR_TYPE && hit.type != WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) return false
+        // Around a picture, the result above names the picture; the link itself comes with this message.
+        val known = hit.extra.orEmpty().takeIf { hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE }.orEmpty()
+        val answer = android.os.Handler(android.os.Looper.getMainLooper()) { message ->
+            val address = message.data.getString("url").orEmpty().ifBlank { known }
+            if (webView === view && browser.active == this && BrowserAddress.isWebUrl(address))
+                browser.onLink(PageLink(this, address, message.data.getString("title").orEmpty().trim()))
+            true
+        }
+        view.requestFocusNodeHref(answer.obtainMessage())
+        return true
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun create(): WebView {
         val view = WebView(activity)
@@ -292,6 +308,7 @@ class BrowserTab(
             if (browser.adBlock) v.evaluateJavascript(browser.adScript(), null)
         }
 
+        view.setOnLongClickListener { onLongPress(view) }
         view.setDownloadListener { address, _, _, mime, _ ->
             val kind = MediaUrl.kindOfMime(mime.orEmpty()) ?: MediaUrl.kind(address)
             if (kind != null) {
@@ -401,6 +418,9 @@ class BrowserTab(
     }
 }
 
+/** A link the user pressed for long. */
+data class PageLink(val tab: BrowserTab, val url: String, val text: String)
+
 data class Fullscreen(val tab: BrowserTab, val view: View, val callback: WebChromeClient.CustomViewCallback)
 
 /** All tabs. Lives as long as the activity. */
@@ -430,6 +450,8 @@ class Browser(val activity: ComponentActivity) {
     /** A pop-up window was stopped; the user may still want it. */
     var onPopup: (String) -> Unit = {}
 
+    var onLink: (PageLink) -> Unit = {}
+
     fun message(text: String) = onMessage(text)
 
     init {
@@ -457,15 +479,19 @@ class Browser(val activity: ComponentActivity) {
         saveTabs()
     }
 
-    private fun insert(tab: BrowserTab) {
+    private fun insert(tab: BrowserTab, show: Boolean = true) {
         while (tabs.size >= MAX_TABS) {
             val oldest = tabs.filter { it != active }.minByOrNull { it.lastShown } ?: break
             tabs.remove(oldest)
             oldest.release()
         }
         tabs.add(tabs.indexOf(active) + 1, tab)
-        select(tab)
+        if (show) select(tab) else saveTabs()
     }
+
+    /** The user's own choice, so pop-up blocking has no say. In the background it loads once shown. */
+    fun openLink(link: PageLink, show: Boolean) =
+        insert(BrowserTab(this, link.url, link.text.ifBlank { BrowserAddress.displayName(link.url) }, link.tab), show)
 
     fun open(address: String = BrowserAddress.HOME) =
         insert(BrowserTab(this, address, BrowserAddress.displayName(address)))

@@ -283,7 +283,7 @@ class DeviceTest {
             }
             val tab = browser.active!!
             val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-            fun tap(id: String) {
+            fun tap(id: String, long: Boolean = false) {
                 var place: String? = null
                 val at = IntArray(2)
                 scenario.onActivity {
@@ -292,7 +292,14 @@ class DeviceTest {
                         "d=devicePixelRatio;return Math.round((r.left+50)*d)+' '+Math.round((r.top+30)*d)})()") { place = it }
                 }
                 val (x, y) = waitFor("位置") { place }.trim('"').split(' ').map { it.toInt() }
-                automation.executeShellCommand("input tap ${at[0] + x} ${at[1] + y}").close()
+                val point = "${at[0] + x} ${at[1] + y}"
+                automation.executeShellCommand(if (long) "input swipe $point $point 900" else "input tap $point").close()
+            }
+            fun choose(text: String) {
+                val node = waitFor("選項 $text", 30) {
+                    automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)?.firstOrNull { it.text?.toString() == text } }
+                val area = android.graphics.Rect().also(node::getBoundsInScreen)
+                automation.executeShellCommand("input tap ${area.centerX()} ${area.centerY()}").close()
             }
             waitFor("頁面") { tab.takeIf { it.title == "彈出視窗" && it.progress == 100 } }
             Thread.sleep(1500)
@@ -308,6 +315,25 @@ class DeviceTest {
                 assertEquals(id, tab, browser.active)
                 assertTrue(offered.toString(), offered.size == n + 1 && offered.last().startsWith("http://localhost:"))
             }
+
+            // Long press on a link, also one to another site and one around a picture.
+            tap("cover", long = true)
+            Thread.sleep(1500)
+            screenshot("link")
+            choose("在背景開新頁")
+            waitFor("背景的新頁", 30) { browser.tabs.firstOrNull { it.url.startsWith("http://localhost:") } }
+            assertEquals(tab, browser.active)
+            assertEquals(tabs + 1, browser.tabs.size)
+            Thread.sleep(1500)
+            tap("picture", long = true)
+            choose("另開新頁")
+            val opened = waitFor("另開的新頁", 30) { browser.active?.takeIf { it != tab && it.url.endsWith("/idle.html") && it.progress == 100 } }
+            assertEquals(tabs + 2, browser.tabs.size)
+            scenario.onActivity { browser.close(opened) }
+            assertEquals(tab, browser.active)
+            scenario.onActivity { browser.close(browser.tabs.first { it.url.startsWith("http://localhost:") }) }
+            Thread.sleep(1500)
+
             tap("own")
             waitFor("同站的新分頁", 30) { browser.active?.takeIf { it != tab && it.url.endsWith("/index.html") } }
             assertEquals(tabs + 1, browser.tabs.size)
