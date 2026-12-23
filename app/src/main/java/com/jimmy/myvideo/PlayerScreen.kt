@@ -86,6 +86,7 @@ private object Positions {
  * seek, up / down for the next video, double-tap the edges for 10 seconds, two fingers to zoom.
  */
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
     item: DownloadRecord, list: List<DownloadRecord>, onItem: (DownloadRecord) -> Unit, onClose: () -> Unit,
@@ -299,13 +300,21 @@ fun PlayerScreen(
                 .safeDrawingPadding().padding(horizontal = 12.dp)
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(Sizes.time(now / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                Text(Sizes.time((if (duration > 0) minOf(now, duration) else now) / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium)
                 Text(Sizes.time(duration / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium)
             }
             Slider(
                 if (duration > 0) (now.toFloat() / duration).coerceIn(0f, 1f) else 0f,
                 { if (duration > 0) { seek((it * duration).toLong(), false); touched++ } },
-                onValueChangeFinished = { seek(now, true); show() }
+                onValueChangeFinished = { seek(now, true); show() },
+                // Thin line, but tall enough to hit with a finger.
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                thumb = { Box(Modifier.size(12.dp).background(Green, CircleShape)) },
+                track = { state ->
+                    Box(Modifier.fillMaxWidth().height(4.dp).background(Color.White.copy(alpha = .28f), CircleShape)) {
+                        Box(Modifier.fillMaxWidth(state.value.coerceIn(0f, 1f)).fillMaxHeight().background(Green, CircleShape))
+                    }
+                }
             )
         }
     }
