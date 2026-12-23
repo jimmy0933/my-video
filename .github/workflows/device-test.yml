@@ -50,7 +50,8 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           # The emulator's own H.264 decoder can take the whole emulator down; Android's is used instead.
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder
+          # The same goes for its Vulkan drawing with web pages on Android 16.
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder,-Vulkan
           script: sh .github/device-test.sh
       - uses: actions/upload-artifact@v4
         if: always()

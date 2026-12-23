@@ -99,7 +99,8 @@ class DeviceTest {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") }
             extractor.selectTrack(track)
             var frames = 0
-            while (extractor.sampleTime >= 0) { frames++; if (!extractor.advance()) break }
+            // Not by time: the first frame of an ordinary MP4 may lie before zero.
+            while (extractor.sampleTrackIndex >= 0) { frames++; if (!extractor.advance()) break }
             return frames * 1024.0 / extractor.getTrackFormat(track).getInteger(MediaFormat.KEY_SAMPLE_RATE)
         } finally {
             extractor.release()
