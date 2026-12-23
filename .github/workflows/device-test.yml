@@ -19,7 +19,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [34, 36]
+        include:
+          - {api: 34, gpu: swiftshader_indirect}
+          - {api: 36, gpu: swangle_indirect}
+          - {api: 36, gpu: lavapipe}
+          - {api: 36, gpu: guest}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -51,11 +55,11 @@ jobs:
           disable-animations: true
           # The emulator's own H.264 decoder can take the whole emulator down; Android's is used instead.
           # The same goes for its Vulkan drawing with web pages on Android 16.
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder,-Vulkan
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder,-Vulkan
           script: sh .github/device-test.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: device-test-report-${{ matrix.api }}
+          name: device-test-report-${{ matrix.api }}-${{ matrix.gpu }}
           path: device-out
           retention-days: 7
