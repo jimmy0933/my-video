@@ -537,7 +537,8 @@ class DeviceTest {
                             }
                         } catch (e: Throwable) { screenshot("no-pause-button"); throw e }
                         scenario.onActivity { currentPlayer!!.seekTo(i * 100_000L) }
-                        assertTrue(button.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                        // The label is a node of its own inside of the button.
+                        assertTrue(generateSequence(button) { it.parent }.first { it.isClickable }.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
                         Thread.sleep(700)
                         assertTrue("pause while loading, $i", !plays())
                     }
