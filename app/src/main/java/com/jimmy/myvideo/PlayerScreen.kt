@@ -199,8 +199,10 @@ fun PlayerScreen(
     val barArea = remember(item.uri) { arrayOfNulls<ClosedFloatingPointRange<Float>>(1) }
 
     fun show() { controls = true; touched++ }
+    // Not isPlaying: that is false while loading, and pause would then do nothing.
+    fun runs() = player.playWhenReady && player.playbackState != Player.STATE_ENDED
     fun toggle() {
-        if (player.isPlaying) player.pause() else {
+        if (runs()) player.pause() else {
             if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
             player.play()
         }
@@ -221,7 +223,7 @@ fun PlayerScreen(
         while (isActive) {
             if (!scrubbing) now = player.currentPosition.coerceAtLeast(0L)
             duration = player.duration.coerceAtLeast(0L)
-            playing = player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
+            playing = runs()
             delay(250)
         }
     }

@@ -513,6 +513,15 @@ class DeviceTest {
                     }
                     automation.executeShellCommand("input tap ${size.first / 2} ${size.second * 2 / 5}").close()
                     waitFor("中間點一下暫停", 10) { (!plays()).takeIf { it } }
+                    // Right after a jump the player is still loading; pause has to work then as well.
+                    for (i in 1..5) {
+                        scenario.onActivity { currentPlayer!!.play() }
+                        val button = waitFor("暫停鈕", 10) { find(automation.rootInActiveWindow) }
+                        scenario.onActivity { currentPlayer!!.seekTo(i * 100_000L) }
+                        assertTrue(button.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                        Thread.sleep(700)
+                        assertTrue("pause while loading, $i", !plays())
+                    }
                 }
             }
         } finally {
