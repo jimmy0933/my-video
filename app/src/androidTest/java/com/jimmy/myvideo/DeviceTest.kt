@@ -226,6 +226,19 @@ class DeviceTest {
             waitFor("廣告被擋") { if (androidx.webkit.WebViewFeature.isFeatureSupported(
                 androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) state().takeIf { it == "blocked 0" }
                 else state().takeIf { it.startsWith("blocked") } }
+            // Of the boxes over the page only the ad goes, and only while the setting is on.
+            fun floating() = ask("document.readyState==='complete' && window.float ? (float.offsetHeight > 0) + ' ' + (cookie.offsetHeight > 0) : ''").trim('"')
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                waitFor("浮動廣告消失", 30) { floating().takeIf { it == "false true" } }
+                screenshot("float-on")
+                scenario.onActivity { browser.setFloatBlocking(false) }
+                Thread.sleep(4000)
+                waitFor("關閉後保留", 30) { floating().takeIf { it == "true true" } }
+                screenshot("float-off")
+                assertTrue(!Settings.floatBlock(context))
+                scenario.onActivity { browser.setFloatBlocking(true) }
+                waitFor("重新開啟", 30) { floating().takeIf { it == "false true" } }
+            }
             val tabs = browser.tabs.size
             assertEquals("null", ask("window.open('http://pop.example/')"))
             ask("document.getElementById('other').click()")

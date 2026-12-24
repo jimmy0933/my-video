@@ -42,6 +42,9 @@ object Settings {
     fun popupBlock(context: Context) = prefs(context).getBoolean("popupblock", true)
     fun setPopupBlock(context: Context, on: Boolean) = prefs(context).edit().putBoolean("popupblock", on).apply()
 
+    fun floatBlock(context: Context) = prefs(context).getBoolean("floatblock", true)
+    fun setFloatBlock(context: Context, on: Boolean) = prefs(context).edit().putBoolean("floatblock", on).apply()
+
     /** Sites on which ads are left alone. */
     fun adSites(context: Context): Set<String> = prefs(context).getStringSet("adsites", null).orEmpty().toSet()
     fun setAdSites(context: Context, sites: Set<String>) =

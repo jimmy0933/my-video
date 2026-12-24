@@ -224,6 +224,9 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
             option("阻擋彈出視窗", "不再自動跳到其他網站的新分頁；需要時可按提示的「開啟」。", browser.adBlock && browser.popupBlock, browser.adBlock) {
                 browser.setPopupBlocking(it)
             }
+            option("阻擋浮動廣告", "隱藏浮在網頁或影片上的廣告圖片、橫幅與視窗。", browser.adBlock && browser.floatBlock, browser.adBlock) {
+                browser.setFloatBlocking(it)
+            }
             Text("網站不能正常播放時，可在該網頁的「⋮」選單選「此網站不擋廣告」。", color = Soft, modifier = Modifier.padding(top = 10.dp))
             for (site in browser.adSites.sorted()) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("不擋：$site", Modifier.weight(1f))

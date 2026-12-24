@@ -172,6 +172,7 @@ class BrowserTab(
                 lastWindowAt = System.currentTimeMillis()
                 if (browser.active == this) browser.onPopup(it)
             }
+            "floating" -> AppLog.log("廣告", "已隱藏浮動廣告 " + pageHost + " " + json.optString("what").take(80))
             "media" -> {
                 val address = json.optString("url")
                 val kind = json.optString("kind")
@@ -439,6 +440,9 @@ class Browser(val activity: ComponentActivity) {
         private set
     var popupBlock by mutableStateOf(Settings.popupBlock(activity))
         private set
+    /** Ads floating over the page. */
+    var floatBlock by mutableStateOf(Settings.floatBlock(activity))
+        private set
     /** Sites (see AdFilter.site) on which ads are left alone. */
     var adSites by mutableStateOf(Settings.adSites(activity))
         private set
@@ -589,7 +593,7 @@ class Browser(val activity: ComponentActivity) {
         current.callback.onCustomViewHidden()
     }
 
-    fun adScript() = AdScript.build(popupBlock, adSites)
+    fun adScript() = AdScript.build(popupBlock, floatBlock, adSites)
 
     fun setAdBlocking(on: Boolean) {
         adBlock = on
@@ -600,6 +604,12 @@ class Browser(val activity: ComponentActivity) {
     fun setPopupBlocking(on: Boolean) {
         popupBlock = on
         Settings.setPopupBlock(activity, on)
+        adSettingsChanged()
+    }
+
+    fun setFloatBlocking(on: Boolean) {
+        floatBlock = on
+        Settings.setFloatBlock(activity, on)
         adSettingsChanged()
     }
 
