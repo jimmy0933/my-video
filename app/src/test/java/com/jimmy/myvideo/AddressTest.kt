@@ -91,6 +91,12 @@ class AddressTest {
         assertEquals(60_000L, PlayerMath.seek(59_000, 100f, 60_000))
         assertEquals(-1, PlayerMath.side(10f, 300f))
         assertEquals(0, PlayerMath.side(150f, 300f))
+        assertTrue(PlayerMath.pauses(500f, 1000f, 850f..950f, 50f))
+        // Below, above and between: near the timeline nothing pauses, wherever it was put.
+        assertFalse(PlayerMath.pauses(980f, 1000f, 850f..950f, 50f))
+        assertFalse(PlayerMath.pauses(820f, 1000f, 850f..950f, 50f))
+        assertFalse(PlayerMath.pauses(560f, 1000f, 600f..700f, 50f))
+        assertFalse(PlayerMath.pauses(100f, 1000f, null, 50f))
         assertEquals(30_000L, PlayerMath.resume(30_000, 60_000))
         assertEquals(0L, PlayerMath.resume(59_000, 60_000))
     }

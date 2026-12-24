@@ -485,6 +485,42 @@ class DeviceTest {
         }
     }
 
+    /** Missing the timeline by a little must not pause; the middle of the picture still does. */
+    @Test fun tapsNearTimelineDoNotPause() {
+        val offset = Settings.barOffset(context)
+        val thickness = Settings.barThickness(context)
+        val hide = Settings.barHide(context)
+        try {
+            Settings.setBarHide(context, 0)
+            assertEquals(State.DONE, fetch("hls", "/long/video.m3u8", 240).state)
+            val metrics = context.resources.displayMetrics
+            val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+            fun find(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? =
+                if (node == null || node.contentDescription?.toString() == "暫停") node
+                else (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
+            for (place in listOf(0f, 160f)) {
+                Settings.setBar(context, thickness, place)
+                withNewestInPlayer { scenario ->
+                    fun plays(): Boolean { var p = false; scenario.onActivity { p = currentPlayer!!.playWhenReady }; return p }
+                    val bar = android.graphics.Rect().also(waitFor("進度條", 30) { find(automation.rootInActiveWindow) }::getBoundsInScreen)
+                    var size = 0 to 0
+                    scenario.onActivity { size = it.window.decorView.width to it.window.decorView.height }
+                    val near = (12 * metrics.density).toInt()
+                    for (y in listOf(bar.top - 3 * near, bar.top - near, bar.bottom + near).filter { it < size.second - 2 }) {
+                        automation.executeShellCommand("input tap ${size.first / 2} $y").close()
+                        Thread.sleep(1200)
+                        assertTrue("bar $bar at $place, tap at $y of $size", plays())
+                    }
+                    automation.executeShellCommand("input tap ${size.first / 2} ${size.second * 2 / 5}").close()
+                    waitFor("中間點一下暫停", 10) { (!plays()).takeIf { it } }
+                }
+            }
+        } finally {
+            Settings.setBar(context, thickness, offset)
+            Settings.setBarHide(context, hide)
+        }
+    }
+
     /** The timeline settings take effect in the player. */
     @Test fun timelineSettings() {
         val before = Settings.barThickness(context) to Settings.barOffset(context)

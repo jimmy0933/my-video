@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +67,13 @@ object PlayerMath {
         x >= width * .70f -> 1
         else -> 0
     }
+
+    /**
+     * Only a tap in the middle of the picture pauses, and never one next to the timeline
+     * ([bar] = its top and bottom while it is shown), where it was meant to be hit.
+     */
+    fun pauses(y: Float, height: Float, bar: ClosedFloatingPointRange<Float>?, margin: Float): Boolean =
+        height > 0f && y in height * .28f..height * .64f && (bar == null || y < bar.start - margin || y > bar.endInclusive + margin)
 
     /** Continue near the last position, but start again when it was nearly over. */
     fun resume(position: Long, duration: Long): Long {
@@ -186,6 +195,9 @@ fun PlayerScreen(
     var scrubbing by remember(item.uri) { mutableStateOf(false) }
     var hint by remember { mutableIntStateOf(0) }
 
+    // Where the timeline is, kept outside of the state: only read when a finger comes down.
+    val barArea = remember(item.uri) { arrayOfNulls<ClosedFloatingPointRange<Float>>(1) }
+
     fun show() { controls = true; touched++ }
     fun toggle() {
         if (player.isPlaying) player.pause() else {
@@ -283,7 +295,7 @@ fun PlayerScreen(
                             show()
                         }
                         !controls -> show()
-                        side == 0 -> toggle()
+                        side == 0 && PlayerMath.pauses(down.position.y, size.height.toFloat(), barArea[0], 48.dp.toPx()) -> toggle()
                         else -> show()
                     }
                 }
@@ -330,6 +342,7 @@ fun PlayerScreen(
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .74f))))
                 .safeDrawingPadding().padding(horizontal = 12.dp)
                 .padding(bottom = remember { Settings.barOffset(context) }.dp)
+                .onGloballyPositioned { barArea[0] = it.boundsInRoot().run { top..bottom } }
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(Sizes.time((if (duration > 0) minOf(now, duration) else now) / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium)
