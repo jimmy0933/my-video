@@ -529,7 +529,13 @@ class DeviceTest {
                     // Right after a jump the player is still loading; pause has to work then as well.
                     for (i in 1..5) {
                         scenario.onActivity { currentPlayer!!.play() }
-                        val button = waitFor("暫停鈕", 10) { find(automation.rootInActiveWindow) }
+                        // The label just went back and forth; the system may still hold the one in between.
+                        val button = try {
+                            waitFor("暫停鈕", 10) {
+                                if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                                find(automation.rootInActiveWindow)
+                            }
+                        } catch (e: Throwable) { screenshot("no-pause-button"); throw e }
                         scenario.onActivity { currentPlayer!!.seekTo(i * 100_000L) }
                         assertTrue(button.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
                         Thread.sleep(700)
