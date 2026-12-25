@@ -280,6 +280,10 @@ private fun QualityPicker(
 ) {
     BackHandler(onBack = onClose)
     val choices = picker.result?.choices.orEmpty()
+    val history by DownloadHistory.items.collectAsState()
+    val past = remember(history, picker) {
+        history.filter { old -> old.isFrom(picker.request.pageUrl, picker.request.title) || choices.any { it.playing && old.isSame(it) } }
+    }
     val known = choices.any { it.playing }
     var showOthers by remember(picker) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color(0xA6000000))
@@ -299,6 +303,15 @@ private fun QualityPicker(
                 TextButton(onClose) { Text("關閉") }
             }
             Text(picker.request.title, color = Soft, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (past.isNotEmpty()) Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Warm.copy(alpha = .14f)).padding(12.dp)
+            ) {
+                Text("這部影片下載過" + if (past.size > 1) " ${past.size} 次" else "", color = Warm, fontWeight = FontWeight.Bold)
+                past.take(3).forEach {
+                    Text(listOf(it.date, it.label, Sizes.label(it.bytes)).joinToString(" · "), color = Soft,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
             if (picker.result == null && picker.problem.isEmpty()) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text("正在讀取影片來源…", color = Soft)
@@ -310,21 +323,23 @@ private fun QualityPicker(
             if (!known && main.isNotEmpty()) Text(
                 "這個頁面有多個影片來源，無法確定是哪一個，請依長度和大小選擇。", color = Warm,
                 style = MaterialTheme.typography.bodySmall)
-            main.forEach { ChoiceCard(it, downloads, onPick) }
+            main.forEach { ChoiceCard(it, downloads, history, onPick) }
             if (others.isNotEmpty()) {
                 TextButton({ showOthers = !showOthers }) {
                     Text((if (showOthers) "隱藏" else "顯示") + "頁面上的其他影片（" + others.size + "）")
                 }
-                if (showOthers) others.forEach { ChoiceCard(it, downloads, onPick) }
+                if (showOthers) others.forEach { ChoiceCard(it, downloads, history, onPick) }
             }
         }
     }
 }
 
 @Composable
-private fun ChoiceCard(choice: StreamChoice, downloads: List<DownloadRecord>, onPick: (StreamChoice) -> Unit) {
-    fun base(url: String) = url.substringBefore('?')
-    val same = downloads.firstOrNull { base(it.url) == base(choice.url) && it.videoTrack == choice.videoTrack }
+private fun ChoiceCard(
+    choice: StreamChoice, downloads: List<DownloadRecord>, history: List<PastDownload>, onPick: (StreamChoice) -> Unit
+) {
+    val listed = downloads.any { it.state != State.DONE && PastDownload.of(it).isSame(choice) }
+    val past = history.firstOrNull { it.isSame(choice) }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(PanelHigh)
             .clickable { onPick(choice) }.padding(16.dp),
@@ -333,7 +348,7 @@ private fun ChoiceCard(choice: StreamChoice, downloads: List<DownloadRecord>, on
         Column(Modifier.weight(1f)) {
             Text(choice.label, color = Green, fontWeight = FontWeight.Bold)
             Text(choice.detail, color = Soft, style = MaterialTheme.typography.bodySmall)
-            if (same != null) Text(if (same.state == State.DONE) "✓ 已下載過" else "已在下載清單中",
+            if (listed || past != null) Text(if (listed) "已在下載清單中" else "✓ 已下載過 " + past!!.date,
                 color = Green, style = MaterialTheme.typography.labelMedium)
         }
         Icon(AppIcons.Download, "下載", tint = Green)

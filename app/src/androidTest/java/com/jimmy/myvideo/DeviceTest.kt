@@ -550,6 +550,45 @@ class DeviceTest {
         }
     }
 
+    /** A finished download stays in the record after the video is deleted, and is named when it is found again. */
+    @Test fun pastDownloadsAreKept() {
+        val item = fetch("file", "/movie_180p.mp4")
+        assertEquals(State.DONE, item.state)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.delete(context, item, true) }
+        waitFor("刪除", 10) { (DownloadStore.get(item.id) == null).takeIf { it } }
+        val past = DownloadHistory.items.value.first()
+        assertEquals(item.id, past.id)
+        assertEquals(item.bytes, past.bytes)
+        assertTrue(java.io.File(context.filesDir, "download-history.txt").readLines().last().contains("\"id\":" + item.id))
+
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun texts(node: android.view.accessibility.AccessibilityNodeInfo?): String = if (node == null) "" else
+            listOfNotNull(node.text).joinToString("") + "\n" + (0 until node.childCount).joinToString("") { texts(node.getChild(it)) }
+        fun onScreen(text: String) = waitFor("畫面上的 $text", 30) {
+            if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
+            texts(automation.rootInActiveWindow).takeIf { text in it }
+        }
+        val intent = android.content.Intent(context, MainActivity::class.java).putExtra(MainActivity.OPEN_DOWNLOADS, true)
+        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+            onScreen("下載管理")
+            fun find(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? =
+                if (node == null || node.text?.toString() == "下載紀錄") node
+                else (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
+            generateSequence(waitFor("下載紀錄鈕", 10) { find(automation.rootInActiveWindow) }) { it.parent }
+                .first { it.isClickable }.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+            onScreen("已不在清單中，點一下開啟網頁")
+            screenshot("history")
+            // The same video once more: the picker says so, and which quality it was.
+            val source = MediaSource(item.url, MediaUrl.FILE, "", "", "test", System.currentTimeMillis())
+            scenario.onActivity { it.browser.onDetect(DetectRequest(item.title, item.pageUrl, listOf(source), item.url)) }
+            onScreen("這部影片下載過")
+            onScreen("✓ 已下載過 " + past.date)
+            screenshot("history-picker")
+        }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadHistory.remove(context, item.id) }
+        assertTrue(DownloadHistory.items.value.none { it.id == item.id })
+    }
+
     /** The timeline settings take effect in the player. */
     @Test fun timelineSettings() {
         val before = Settings.barThickness(context) to Settings.barOffset(context)

@@ -235,6 +235,7 @@ class DownloadService : Service() {
         DownloadStore.patch(this, item.id) {
             it.copy(state = State.DONE, progress = 100, message = note, bytes = size, uri = uri.toString())
         }
+        DownloadHistory.add(this, item.copy(bytes = size))
         Fetcher.deleteAll(dir, item.id)
         AppLog.log("下載", "完成 " + Sizes.label(size) + " " + item.title)
         notifications.notify(10_000 + (item.id % 100_000L).toInt(),

@@ -115,4 +115,12 @@ class AddressTest {
         assertNull(Adts.frames(java.nio.ByteBuffer.wrap(ByteArray(300) { 33 }), 300))
         assertNull(Adts.frames(java.nio.ByteBuffer.wrap(packet), packet.size - 1))
     }
+
+    @Test fun pastDownloadIsRecognized() {
+        val old = PastDownload(1_700_000_000_000_123, "片名", "720P", "https://a.example/v.m3u8?t=1", "", "https://site.example/w#x", 5, 9)
+        assertEquals(old, PastDownload.fromJson(old.toJson()))
+        assertTrue(old.isFrom("https://site.example/w", "片名"))
+        assertFalse(old.isFrom("https://site.example/w", "另一部"))
+        assertFalse(old.copy(pageUrl = "").isFrom("", "片名"))
+    }
 }

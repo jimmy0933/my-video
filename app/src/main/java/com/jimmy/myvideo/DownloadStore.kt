@@ -82,6 +82,7 @@ object DownloadStore {
                 it.stopped(State.PAUSED, if (it.converting) "App 已被關閉" else "上次下載被中斷，請按「繼續」")
             else it
         }
+        DownloadHistory.init(context, flow.value.filter { it.state == State.DONE })
     }
 
     private fun persist(context: Context) {

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +58,8 @@ private fun PageHeader(title: String, onBack: () -> Unit, actions: @Composable R
 fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String) -> Unit) {
     val context = LocalContext.current
     var deleting by remember { mutableStateOf<DownloadRecord?>(null) }
+    var showPast by rememberSaveable { mutableStateOf(false) }
+    if (showPast) return PastDownloadsScreen(items, { showPast = false }, onPlay, onOpenPage)
     BackHandler(onBack = onBack)
     // Drop entries whose file was deleted in another app, so the list has no dead items.
     LaunchedEffect(Unit) {
@@ -69,7 +72,7 @@ fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (Do
         gone.forEach { DownloadStore.remove(context, it.id) }
     }
     Column(Modifier.fillMaxSize().background(Color.Black)) {
-        PageHeader("下載管理", onBack)
+        PageHeader("下載管理", onBack) { TextButton({ showPast = true }) { Text("下載紀錄") } }
         if (items.isEmpty()) Text(
             "還沒有下載。開啟影片網頁後，按影片右上角的綠色按鈕即可下載。",
             color = Soft, modifier = Modifier.padding(20.dp))
@@ -131,11 +134,64 @@ fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (Do
             dismissButton = {
                 if (item.state == State.DONE) TextButton({
                     DownloadService.delete(context, item, false); deleting = null
-                }) { Text("只移除紀錄") }
+                }) { Text("只從清單移除") }
                 TextButton({ deleting = null }) { Text("取消") }
             }
         )
     }
+}
+
+/** Everything ever downloaded, also what is no longer on the phone. */
+@Composable
+private fun PastDownloadsScreen(
+    items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val history by DownloadHistory.items.collectAsState()
+    var search by rememberSaveable { mutableStateOf("") }
+    var clearing by remember { mutableStateOf(false) }
+    BackHandler(onBack = onBack)
+    val shown = remember(history, search) {
+        history.filter { search.isBlank() || it.title.contains(search.trim(), true) || it.pageUrl.contains(search.trim(), true) }
+    }
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        PageHeader("下載紀錄（${history.size}）", onBack) {
+            if (history.isNotEmpty()) TextButton({ clearing = true }) { Text("全部清除") }
+        }
+        if (history.isEmpty()) Text("還沒有下載過影片。", color = Soft, modifier = Modifier.padding(20.dp))
+        else OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            placeholder = { Text("搜尋標題或網站") }, singleLine = true)
+        if (history.isNotEmpty() && shown.isEmpty()) Text("沒有符合的紀錄。", color = Soft, modifier = Modifier.padding(20.dp))
+        LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(shown, key = { it.id }) { past ->
+                val video = items.firstOrNull { it.id == past.id && it.state == State.DONE }
+                Row(
+                    Modifier.animateItem().fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel)
+                        .clickable(enabled = video != null || past.pageUrl.isNotBlank()) {
+                            if (video != null) onPlay(video) else onOpenPage(past.pageUrl)
+                        }.padding(start = 14.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(past.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(listOf(past.date, past.label, Sizes.label(past.bytes)).joinToString(" · "), color = Soft,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                        Text(if (video != null) "在下載清單中，點一下播放" else "已不在清單中，點一下開啟網頁",
+                            color = if (video != null) Green else Soft, style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton({ DownloadHistory.remove(context, past.id) }) { Icon(Icons.Default.Delete, "移除紀錄", tint = Soft) }
+                }
+            }
+        }
+    }
+    if (clearing) AlertDialog(
+        onDismissRequest = { clearing = false },
+        title = { Text("清除全部下載紀錄？") },
+        text = { Text("影片檔不會被刪除，但之後不會再提示這些影片下載過。") },
+        confirmButton = { TextButton({ DownloadHistory.clear(context); clearing = false }) { Text("清除", color = Red) } },
+        dismissButton = { TextButton({ clearing = false }) { Text("取消") } }
+    )
 }
 
 private val thumbnails = LruCache<String, Bitmap>(60)
