@@ -82,6 +82,7 @@ object PlayerMath {
 
 /** The player on the screen, for the device tests. */
 @Volatile internal var currentPlayer: Player? = null
+@Volatile internal var currentZoom = 1f
 
 private object Positions {
     private fun prefs(context: Context) = context.getSharedPreferences("positions", Context.MODE_PRIVATE)
@@ -93,7 +94,8 @@ private object Positions {
 
 /**
  * Plays downloads like my-player: tap for controls, tap the middle to pause, swipe sideways to
- * seek, up / down for the next video, double-tap the edges for 10 seconds, two fingers to zoom.
+ * seek, up / down for the next video, double-tap the edges for 10 seconds, two fingers to zoom and to
+ * move the zoomed picture.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -234,6 +236,7 @@ fun PlayerScreen(
             update = { it.player = player },
             onRelease = { it.player = null },
             modifier = Modifier.fillMaxSize().graphicsLayer {
+                currentZoom = zoom
                 scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y
             }
         )
@@ -268,8 +271,8 @@ fun PlayerScreen(
                         val delta = pressed[0].position - pressed[0].previousPosition
                         dx += delta.x
                         dy += delta.y
-                        if (zoom > 1.01f) pan = bounded(pan + delta)
-                        else if (from >= 0 || (abs(dx) > slop && abs(dx) > abs(dy) * 1.15f)) {
+                        // The same whether zoomed or not; two fingers move the zoomed picture.
+                        if (from >= 0 || (abs(dx) > slop && abs(dx) > abs(dy) * 1.15f)) {
                             if (from < 0) { from = player.currentPosition; show() }
                             seek(PlayerMath.seek(from, dx, duration), false)
                             pressed[0].consume()
@@ -278,7 +281,7 @@ fun PlayerScreen(
                 } while (event.changes.any { it.pressed })
                 val moved = abs(dx) > 10.dp.toPx() || abs(dy) > 10.dp.toPx()
                 if (from >= 0) seek(now, true)
-                else if (!fingers && zoom <= 1.01f && abs(dy) > 85.dp.toPx() && abs(dy) > abs(dx) * 1.2f) change(if (dy < 0) 1 else -1)
+                else if (!fingers && abs(dy) > 85.dp.toPx() && abs(dy) > abs(dx) * 1.2f) change(if (dy < 0) 1 else -1)
                 else if (!fingers && !moved) {
                     val side = PlayerMath.side(down.position.x, size.width.toFloat())
                     val again = lastTap >= 0 && down.uptimeMillis - lastTap <= 330L && side == lastSide

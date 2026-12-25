@@ -594,6 +594,86 @@ class DeviceTest {
         assertTrue(DownloadHistory.items.value.none { it.id == item.id })
     }
 
+    /** Two fingers moving apart on the picture, [shift] = both also moving down by that much. */
+    private fun twoFingers(x: Float, y: Float, from: Float, to: Float, shift: Float = 0f) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val start = android.os.SystemClock.uptimeMillis()
+        fun send(action: Int, count: Int, distance: Float, down: Float) {
+            val properties = Array(count) { android.view.MotionEvent.PointerProperties().apply {
+                id = it; toolType = android.view.MotionEvent.TOOL_TYPE_FINGER } }
+            val places = Array(count) { android.view.MotionEvent.PointerCoords().apply {
+                this.x = x + (if (it == 0) -distance else distance); this.y = y + down; pressure = 1f; size = 1f } }
+            val event = android.view.MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action, count, properties, places,
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            automation.injectInputEvent(event, true)
+            event.recycle()
+        }
+        val second = 1 shl android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        send(android.view.MotionEvent.ACTION_DOWN, 1, from, 0f)
+        send(android.view.MotionEvent.ACTION_POINTER_DOWN or second, 2, from, 0f)
+        for (i in 1..12) { send(android.view.MotionEvent.ACTION_MOVE, 2, from + (to - from) * i / 12, shift * i / 12); Thread.sleep(16) }
+        send(android.view.MotionEvent.ACTION_POINTER_UP or second, 2, to, shift)
+        send(android.view.MotionEvent.ACTION_UP, 1, to, shift)
+    }
+
+    /** Swiping seeks and changes the video also while the picture is zoomed. */
+    @Test fun swipesWorkWhileZoomed() {
+        assertEquals(State.DONE, fetch("file", "/movie_180p.mp4").state)
+        assertEquals(State.DONE, fetch("hls", "/long/video.m3u8", 240).state)
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        withNewestInPlayer { scenario ->
+            Thread.sleep(2000)
+            var position = 0L
+            var video = ""
+            var size = 0 to 0
+            fun look() = scenario.onActivity {
+                position = currentPlayer!!.currentPosition
+                video = currentPlayer!!.currentMediaItem!!.localConfiguration!!.uri.toString()
+                size = it.window.decorView.width to it.window.decorView.height
+            }
+            scenario.onActivity { currentPlayer!!.pause(); currentPlayer!!.seekTo(100_000) }
+            Thread.sleep(1000)
+            look()
+            val (w, h) = size
+            val first = video
+            twoFingers(w / 2f, h * .45f, w * .1f, w * .3f)
+            Thread.sleep(500)
+            val zoom = currentZoom
+            assertTrue("zoom $zoom", zoom > 1.8f)
+            screenshot("zoomed")
+            // Two fingers move the picture, and nothing else.
+            twoFingers(w / 2f, h * .4f, w * .2f, w * .2f, h * .2f)
+            Thread.sleep(500)
+            look()
+            assertEquals(first, video)
+            assertEquals(100_000L, position)
+
+            automation.executeShellCommand("input swipe ${w * 3 / 10} ${h * 2 / 5} ${w * 7 / 10} ${h * 2 / 5} 500").close()
+            Thread.sleep(2000)
+            look()
+            assertTrue("forward to $position", position > 110_000)
+            val forward = position
+            automation.executeShellCommand("input swipe ${w * 7 / 10} ${h * 2 / 5} ${w * 3 / 10} ${h * 2 / 5} 500").close()
+            Thread.sleep(2000)
+            look()
+            assertTrue("back from $forward to $position", position < forward - 10_000)
+            assertEquals(zoom, currentZoom)
+            assertEquals(first, video)
+
+            automation.executeShellCommand("input swipe ${w / 2} ${h * 3 / 5} ${w / 2} ${h * 3 / 10} 300").close()
+            Thread.sleep(2500)
+            look()
+            assertTrue("next video", video != first)
+            twoFingers(w / 2f, h * .45f, w * .1f, w * .3f)
+            Thread.sleep(500)
+            assertTrue("zoom $currentZoom", currentZoom > 1.8f)
+            automation.executeShellCommand("input swipe ${w / 2} ${h * 3 / 10} ${w / 2} ${h * 3 / 5} 300").close()
+            Thread.sleep(2500)
+            look()
+            assertEquals(first, video)
+        }
+    }
+
     /** The timeline settings take effect in the player. */
     @Test fun timelineSettings() {
         val before = Settings.barThickness(context) to Settings.barOffset(context)
