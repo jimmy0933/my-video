@@ -604,7 +604,11 @@ class DeviceTest {
                 scenario.onActivity {
                     val insets = it.window.decorView.rootWindowInsets
                     assertTrue("status bar", insets.isVisible(android.view.WindowInsets.Type.statusBars()))
-                    assertTrue("navigation bar", insets.isVisible(android.view.WindowInsets.Type.navigationBars()))
+                    // A device with real keys has none at all, whatever the app does.
+                    val navigation = android.view.WindowInsets.Type.navigationBars()
+                    val exists = insets.getInsetsIgnoringVisibility(navigation) != android.graphics.Insets.NONE
+                    android.util.Log.i("BARS", "navigation bar exists=$exists visible=" + insets.isVisible(navigation))
+                    if (exists) assertTrue("navigation bar", insets.isVisible(navigation))
                 }
                 press("播放")
                 scenario.onActivity { it.onBackPressedDispatcher.onBackPressed(); it.page = Page.SETTINGS }
