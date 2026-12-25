@@ -75,6 +75,13 @@ class DeviceTest {
         throw AssertionError("沒有等到：$what\n" + AppLog.read(context).takeLast(3000))
     }
 
+    /** What is on the screen now. The system keeps labels it has read, also after they have changed. */
+    private fun screen(): android.view.accessibility.AccessibilityNodeInfo? {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
+        return automation.rootInActiveWindow
+    }
+
     /** Kept in the app's files for looking at the result by hand. */
     private fun screenshot(name: String) {
         Thread.sleep(1500)
@@ -315,7 +322,7 @@ class DeviceTest {
                 fun find(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? =
                     if (node == null || node.text?.toString() == text) node
                     else (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
-                val node = waitFor("選項 $text", 30) { find(automation.rootInActiveWindow) }
+                val node = waitFor("選項 $text", 30) { find(screen()) }
                 val area = android.graphics.Rect().also(node::getBoundsInScreen)
                 automation.executeShellCommand("input tap ${area.centerX()} ${area.centerY()}").close()
             }
@@ -447,7 +454,7 @@ class DeviceTest {
         var seen = ""
         try {
             waitFor("按鈕 $description", 30) {
-                val root = automation.rootInActiveWindow
+                val root = screen()
                 val found = find(root)
                 if (found == null) {
                     seen = root?.packageName.toString() + ": " + tree(root)
@@ -469,7 +476,7 @@ class DeviceTest {
     private fun barShown(): Boolean {
         fun has(node: android.view.accessibility.AccessibilityNodeInfo?): Boolean = node != null &&
             (node.contentDescription?.toString() in setOf("播放", "暫停") || (0 until node.childCount).any { has(node.getChild(it)) })
-        return has(InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow)
+        return has(screen())
     }
 
     /** The controls go away after the chosen time, also while paused, and stay with "never". */
@@ -515,7 +522,7 @@ class DeviceTest {
                 Settings.setBar(context, thickness, place)
                 withNewestInPlayer { scenario ->
                     fun plays(): Boolean { var p = false; scenario.onActivity { p = currentPlayer!!.playWhenReady }; return p }
-                    val bar = android.graphics.Rect().also(waitFor("進度條", 30) { find(automation.rootInActiveWindow) }::getBoundsInScreen)
+                    val bar = android.graphics.Rect().also(waitFor("進度條", 30) { find(screen()) }::getBoundsInScreen)
                     var size = 0 to 0
                     scenario.onActivity { size = it.window.decorView.width to it.window.decorView.height }
                     val near = (12 * metrics.density).toInt()
@@ -532,8 +539,7 @@ class DeviceTest {
                         // The label just went back and forth; the system may still hold the one in between.
                         val button = try {
                             waitFor("暫停鈕", 10) {
-                                if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
-                                find(automation.rootInActiveWindow)
+                                find(screen())
                             }
                         } catch (e: Throwable) { screenshot("no-pause-button"); throw e }
                         scenario.onActivity { currentPlayer!!.seekTo(i * 100_000L) }
@@ -565,8 +571,7 @@ class DeviceTest {
         fun texts(node: android.view.accessibility.AccessibilityNodeInfo?): String = if (node == null) "" else
             listOfNotNull(node.text).joinToString("") + "\n" + (0 until node.childCount).joinToString("") { texts(node.getChild(it)) }
         fun onScreen(text: String) = waitFor("畫面上的 $text", 30) {
-            if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
-            texts(automation.rootInActiveWindow).takeIf { text in it }
+            texts(screen()).takeIf { text in it }
         }
         val intent = android.content.Intent(context, MainActivity::class.java).putExtra(MainActivity.OPEN_DOWNLOADS, true)
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
@@ -574,7 +579,7 @@ class DeviceTest {
             fun find(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? =
                 if (node == null || node.text?.toString() == "下載紀錄") node
                 else (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
-            generateSequence(waitFor("下載紀錄鈕", 10) { find(automation.rootInActiveWindow) }) { it.parent }
+            generateSequence(waitFor("下載紀錄鈕", 10) { find(screen()) }) { it.parent }
                 .first { it.isClickable }.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
             onScreen("已不在清單中，點一下開啟網頁")
             screenshot("history")
