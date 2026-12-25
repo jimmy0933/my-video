@@ -107,6 +107,8 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
     var picker by remember { mutableStateOf<Picker?>(null) }
     var search by remember { mutableStateOf<Job?>(null) }
     var playing by remember { mutableStateOf<DownloadRecord?>(null) }
+    var lastPlayed by remember { mutableLongStateOf(Settings.lastPlayed(context)) }
+    LaunchedEffect(playing?.id) { playing?.let { lastPlayed = it.id; Settings.setLastPlayed(context, it.id) } }
     val fullscreen = browser.fullscreen
     var link by remember { mutableStateOf<PageLink?>(null) }
     var pageHeld by remember { mutableStateOf(false) }
@@ -179,7 +181,7 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
                 val go = { address: String -> browser.open(address); open(Page.BROWSER) }
                 when (page) {
                     Page.BROWSER -> {}
-                    Page.DOWNLOADS -> DownloadsScreen(downloads, back, { playing = it }, go)
+                    Page.DOWNLOADS -> DownloadsScreen(downloads, lastPlayed, back, { playing = it }, go)
                     Page.BOOKMARKS -> PagesScreen("我的書籤", { BrowserStore.bookmarks(context) }, back, go,
                         { BrowserStore.toggleBookmark(context, it.url, it.title) }, null)
                     Page.HISTORY -> PagesScreen("瀏覽紀錄", { BrowserStore.history(context) }, back, go,

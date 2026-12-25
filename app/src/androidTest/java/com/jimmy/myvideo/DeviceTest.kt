@@ -671,6 +671,19 @@ class DeviceTest {
             Thread.sleep(2500)
             look()
             assertEquals(first, video)
+
+            // Back in the list, the video on last is pointed out: here the second one.
+            automation.executeShellCommand("input swipe ${w / 2} ${h * 3 / 5} ${w / 2} ${h * 3 / 10} 300").close()
+            Thread.sleep(2500)
+            look()
+            val shown = DownloadStore.items.value.first { it.uri == video }
+            assertTrue(video != first)
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            fun count(node: android.view.accessibility.AccessibilityNodeInfo?): Int = if (node == null) 0 else
+                (if (node.text?.toString() == "剛才播放") 1 else 0) + (0 until node.childCount).sumOf { count(node.getChild(it)) }
+            waitFor("清單標示", 20) { count(screen()).takeIf { it == 1 } }
+            assertEquals(shown.id, Settings.lastPlayed(context))
+            screenshot("last-played")
         }
     }
 

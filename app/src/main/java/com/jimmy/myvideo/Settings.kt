@@ -67,4 +67,8 @@ object Settings {
     val BAR_CLEAR = 0f..0.85f
     fun barClear(context: Context) = prefs(context).getFloat("barclear", 0f).coerceIn(BAR_CLEAR)
     fun setBarClear(context: Context, value: Float) = prefs(context).edit().putFloat("barclear", value.coerceIn(BAR_CLEAR)).apply()
+
+    /** The download played last; the list points it out. */
+    fun lastPlayed(context: Context) = prefs(context).getLong("lastplayed", 0L)
+    fun setLastPlayed(context: Context, id: Long) = prefs(context).edit().putLong("lastplayed", id).apply()
 }

@@ -16,10 +16,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
@@ -55,11 +57,11 @@ private fun PageHeader(title: String, onBack: () -> Unit, actions: @Composable R
 }
 
 @Composable
-fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String) -> Unit) {
+fun DownloadsScreen(items: List<DownloadRecord>, lastPlayed: Long, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String) -> Unit) {
     val context = LocalContext.current
     var deleting by remember { mutableStateOf<DownloadRecord?>(null) }
     var showPast by rememberSaveable { mutableStateOf(false) }
-    if (showPast) return PastDownloadsScreen(items, { showPast = false }, onPlay, onOpenPage)
+    if (showPast) return PastDownloadsScreen(items, lastPlayed, { showPast = false }, onPlay, onOpenPage)
     BackHandler(onBack = onBack)
     // Drop entries whose file was deleted in another app, so the list has no dead items.
     LaunchedEffect(Unit) {
@@ -76,11 +78,18 @@ fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (Do
         if (items.isEmpty()) Text(
             "還沒有下載。開啟影片網頁後，按影片右上角的綠色按鈕即可下載。",
             color = Soft, modifier = Modifier.padding(20.dp))
-        LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val list = rememberLazyListState()
+        // After changing videos in the player, the last one may be far down.
+        LaunchedEffect(lastPlayed) {
+            val at = items.indexOfFirst { it.id == lastPlayed }
+            if (at >= 0 && list.layoutInfo.visibleItemsInfo.none { it.index == at && it.offset >= 0 &&
+                    it.offset + it.size <= list.layoutInfo.viewportEndOffset }) list.scrollToItem(at)
+        }
+        LazyColumn(state = list, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(items, key = { it.id }) { item ->
                 val done = item.state == State.DONE
                 Row(
-                    Modifier.animateItem().fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel)
+                    Modifier.animateItem().fillMaxWidth().entry(item.id == lastPlayed)
                         .clickable(enabled = done || item.pageUrl.isNotBlank()) {
                             if (done) onPlay(item) else onOpenPage(item.pageUrl)
                         }.padding(8.dp),
@@ -91,6 +100,7 @@ fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (Do
                     Column(Modifier.weight(1f)) {
                         Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        if (item.id == lastPlayed) LastPlayedLabel()
                         val status = when (item.state) {
                             State.QUEUED -> "等待中"
                             State.RUNNING -> item.message + " " + item.progress + "%"
@@ -141,10 +151,23 @@ fun DownloadsScreen(items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (Do
     }
 }
 
+/** Background of an entry; the one played last stands out. */
+private fun Modifier.entry(played: Boolean): Modifier {
+    val shape = RoundedCornerShape(12.dp)
+    val base = clip(shape).background(Panel)
+    return if (played) base.background(Green.copy(alpha = .16f)).border(2.dp, Green, shape) else base
+}
+
+@Composable
+private fun LastPlayedLabel() = Row(verticalAlignment = Alignment.CenterVertically) {
+    Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp), tint = Green)
+    Text("剛才播放", color = Green, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+}
+
 /** Everything ever downloaded, also what is no longer on the phone. */
 @Composable
 private fun PastDownloadsScreen(
-    items: List<DownloadRecord>, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String) -> Unit
+    items: List<DownloadRecord>, lastPlayed: Long, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val history by DownloadHistory.items.collectAsState()
@@ -166,7 +189,7 @@ private fun PastDownloadsScreen(
             items(shown, key = { it.id }) { past ->
                 val video = items.firstOrNull { it.id == past.id && it.state == State.DONE }
                 Row(
-                    Modifier.animateItem().fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel)
+                    Modifier.animateItem().fillMaxWidth().entry(past.id == lastPlayed)
                         .clickable(enabled = video != null || past.pageUrl.isNotBlank()) {
                             if (video != null) onPlay(video) else onOpenPage(past.pageUrl)
                         }.padding(start = 14.dp, top = 8.dp, bottom = 8.dp),
@@ -175,6 +198,7 @@ private fun PastDownloadsScreen(
                     Column(Modifier.weight(1f)) {
                         Text(past.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        if (past.id == lastPlayed) LastPlayedLabel()
                         Text(listOf(past.date, past.label, Sizes.label(past.bytes)).joinToString(" · "), color = Soft,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                         Text(if (video != null) "在下載清單中，點一下播放" else "已不在清單中，點一下開啟網頁",
