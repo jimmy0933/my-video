@@ -601,6 +601,11 @@ class DeviceTest {
                 scenario.onActivity { currentPlayer!!.pause() }
                 Thread.sleep(1000)
                 screenshot("bar-player")
+                scenario.onActivity {
+                    val insets = it.window.decorView.rootWindowInsets
+                    assertTrue("status bar", insets.isVisible(android.view.WindowInsets.Type.statusBars()))
+                    assertTrue("navigation bar", insets.isVisible(android.view.WindowInsets.Type.navigationBars()))
+                }
                 press("播放")
                 scenario.onActivity { it.onBackPressedDispatcher.onBackPressed(); it.page = Page.SETTINGS }
                 Thread.sleep(1500)
