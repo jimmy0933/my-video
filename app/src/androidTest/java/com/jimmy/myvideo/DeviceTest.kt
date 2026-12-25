@@ -651,12 +651,14 @@ class DeviceTest {
             automation.executeShellCommand("input swipe ${w * 3 / 10} ${h * 2 / 5} ${w * 7 / 10} ${h * 2 / 5} 500").close()
             Thread.sleep(2000)
             look()
-            assertTrue("forward to $position", position > 110_000)
+            // As far as the finger went, exactly as without zoom.
+            val distance = PlayerMath.seek(0, w * .4f, 600_000)
+            assertEquals("forward", 100_000.0 + distance, position.toDouble(), 1_000.0)
             val forward = position
             automation.executeShellCommand("input swipe ${w * 7 / 10} ${h * 2 / 5} ${w * 3 / 10} ${h * 2 / 5} 500").close()
             Thread.sleep(2000)
             look()
-            assertTrue("back from $forward to $position", position < forward - 10_000)
+            assertEquals("back", (forward - distance).toDouble(), position.toDouble(), 1_000.0)
             assertEquals(zoom, currentZoom)
             assertEquals(first, video)
 
