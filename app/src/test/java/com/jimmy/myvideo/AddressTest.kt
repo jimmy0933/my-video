@@ -32,6 +32,17 @@ class AddressTest {
     @Test fun cookiesThatCannotBeSentAreLeftOut() =
         assertEquals(listOf("a=1", "b=x=y"), Http.cookies("a=1; name=中文; b=x=y; 名=1; broken", "a.com").map { it.name + "=" + it.value })
 
+    @Test fun downloadedBefore() {
+        fun same(a: String, b: String) = PastDownload.sameAddress("https://a.com/$a", "https://a.com/$b")
+        assertTrue(same("v.mp4?token=1&e=5", "v.mp4?token=2&e=6"))
+        assertTrue(same("play.php?id=1&sig=x", "play.php?sig=y&ID=1#t"))
+        assertFalse(same("play.php?id=1", "play.php?id=2"))
+        assertFalse(same("play.php?id=1", "play.php"))
+        assertFalse(same("v1.mp4", "v2.mp4"))
+        assertTrue(same("p?url=https%3A%2F%2Fb.com%2Fv.m3u8%3Fk%3D1", "p?url=https%3A%2F%2Fb.com%2Fv.m3u8%3Fk%3D2"))
+        assertFalse(same("p?url=https%3A%2F%2Fb.com%2Fv.m3u8%3Fk%3D1", "p?url=https%3A%2F%2Fb.com%2Fw.m3u8%3Fk%3D1"))
+    }
+
     @Test fun storageOfPickedFolder() {
         assertNull(VideoSaver.volume("primary:Movies"))
         assertNull(VideoSaver.volume("home:"))

@@ -20,14 +20,29 @@ data class PastDownload(
         .put("videoTrack", videoTrack).put("pageUrl", pageUrl).put("bytes", bytes).put("at", at).toString()
 
     /** Exactly this file in this quality. */
-    fun isSame(choice: StreamChoice) = base(url) == base(choice.url) && videoTrack == choice.videoTrack
+    fun isSame(choice: StreamChoice) = videoTrack == choice.videoTrack && sameAddress(url, choice.url)
 
     /** The same video, whatever the quality. Players often hand out a new address every time, a page does not. */
     fun isFrom(page: String, title: String) = pageUrl.isNotBlank() && this.title == title &&
         pageUrl.substringBefore('#') == page.substringBefore('#')
 
     companion object {
-        fun base(url: String) = url.substringBefore('?')
+        // Parameters that say which video it is ("play.php?id=1"). All others are taken for keys and
+        // expiry times, which are new every time the same video is played.
+        private val naming = setOf("id", "v", "vid", "video", "video_id", "videoid", "video_url", "file", "filename", "name",
+            "url", "src", "source", "path", "link", "stream", "u", "ep", "episode", "part", "p")
+
+        fun base(url: String) = url.substringBefore('#').substringBefore('?')
+
+        /** An address inside a parameter has keys of its own, so it is compared the same way. */
+        private fun names(url: String): Map<String, String> = url.substringBefore('#').substringAfter('?', "").split('&')
+            .filter { it.substringBefore('=').lowercase() in naming }.associate { pair ->
+                val raw = pair.substringAfter('=', "")
+                val value = runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+                pair.substringBefore('=').lowercase() to if ('?' in value) base(value) + names(value) else value
+            }
+
+        fun sameAddress(a: String, b: String) = base(a) == base(b) && names(a) == names(b)
 
         fun fromJson(line: String): PastDownload = JSONObject(line).let {
             PastDownload(it.getLong("id"), it.optString("title"), it.optString("label"), it.optString("url"),
