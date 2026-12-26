@@ -11,13 +11,16 @@ PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=
 <script>var s=%s;if(/m3u8/.test(s)){var h=new Hls();h.loadSource(s);h.attachMedia(v)}else v.src=s</script>"""
 
 
+def title(source): return "Release " + source.strip("/").replace("/", " ")
+
+
 class Site(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a): super().__init__(*a, directory=SITE)
     def log_message(self, *a): pass
     def do_GET(self):
         if not self.path.startswith("/page/"): return super().do_GET()
         source = urllib.parse.unquote(self.path[5:])
-        data = (PAGE % ("Release " + source.strip("/").replace("/", " "), json.dumps(source))).encode()
+        data = (PAGE % (title(source), json.dumps(source))).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
@@ -75,6 +78,7 @@ def download(source):
     before = files()
     adb("shell", "am", "start", "-n", APP + "/.MainActivity", "-a", "android.intent.action.SEND", "-t", "text/plain",
         "--es", "android.intent.extra.TEXT", "http://127.0.0.1:%d/page%s" % (PORT, source))
+    seen("^" + re.escape(title(source)) + "$")  # not the page before it, which has the same button
     tap("^下載這部影片$")
     tap(r"^(\d+P|原始畫質|原始檔案)$")
     check(wait("the saved file", lambda: files() - before, 120).pop())
@@ -91,6 +95,7 @@ def picture():
 
 def play():
     tap("^下載管理$")
+    seen("^下載紀錄$")  # the web page has a title like the entries
     tap("^Release ")
     time.sleep(2)
     one = picture()
@@ -98,6 +103,7 @@ def play():
     two = picture()
     assert len(set(one)) > 20, "nothing but black"
     assert sum(a != b for a, b in zip(one, two)) > len(one) // 200, "the picture stands still"
+    assert not any(label(n) == "下載紀錄" for n in nodes()), "the player did not open"
 
 
 def convert():
