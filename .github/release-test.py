@@ -56,9 +56,12 @@ def seen(pattern, seconds=60):
     return wait(pattern, lambda: next((n for n in nodes() if re.search(pattern, label(n))), None), seconds)
 
 
-def tap(pattern, seconds=60):
-    x1, y1, x2, y2 = map(int, re.findall(r"\d+", seen(pattern, seconds).get("bounds")))
+def touch(node):
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+
+def tap(pattern, seconds=60): touch(seen(pattern, seconds))
 
 
 def files(): return {n.strip() for n in adb("shell", "ls", FOLDER).splitlines() if n.strip().endswith(".mp4")}
@@ -95,8 +98,10 @@ def picture():
 
 def play():
     tap("^下載管理$")
-    seen("^下載紀錄$")  # the web page has a title like the entries
-    tap("^Release ")
+    seen("^下載紀錄$")
+    # The browser stays under the list, and its page has a title like the entries.
+    touch(wait("an entry", lambda: next((n for n in nodes() if label(n).startswith("Release ")
+                                         and n.get("class") != "android.webkit.WebView"), None)))
     time.sleep(2)
     one = picture()
     time.sleep(1.5)
@@ -109,12 +114,17 @@ def play():
 def convert():
     """The other half of Media3: decode, draw with OpenGL, encode."""
     before = files()
-    # The controls may have hidden themselves; a tap in the upper part only brings them back.
     size = re.findall(r"\d+", adb("shell", "wm", "size"))
-    if not any(label(n) == "更多" for n in nodes()):
-        adb("shell", "input", "tap", str(int(size[0]) // 2), str(int(size[1]) // 5))
-    tap("^更多$")
-    tap("^轉成相容的 MP4")
+    for left in range(4, -1, -1):
+        # The controls hide themselves; a tap in the upper part only brings them back.
+        if not any(label(n) == "更多" for n in nodes()):
+            adb("shell", "input", "tap", str(int(size[0]) // 2), str(int(size[1]) // 5))
+        try:
+            tap("^更多$", 4)
+            tap("^轉成相容的 MP4", 5)
+            break
+        except AssertionError:
+            if not left: raise
     seen("已轉成 H.264 MP4", 180)
     check((files() - before).pop())
 
@@ -143,6 +153,7 @@ def main():
         except Exception as e:
             failed = 1
             print("FAILED release", name, type(e).__name__, e)
+            with open(os.path.join(OUT, "release-" + name + ".xml"), "w") as f: f.write(adb("exec-out", "uiautomator", "dump", "/dev/tty"))
         with open(os.path.join(OUT, "release-" + name + ".png"), "wb") as f: f.write(adb("exec-out", "screencap", "-p", raw=True))
     log = adb("logcat", "-d")
     with open(os.path.join(OUT, "release-logcat.txt"), "w") as f: f.write(log)
