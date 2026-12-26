@@ -44,7 +44,7 @@ def wait(what, get, seconds=60):
     end = time.time() + seconds
     while time.time() < end:
         found = get()
-        if found: return found
+        if isinstance(found, ET.Element) or found: return found  # an element without children counts as false
         time.sleep(0.7)
     raise AssertionError("not seen: " + what + "; on the screen: " + " | ".join(filter(None, map(label, nodes()))))
 
