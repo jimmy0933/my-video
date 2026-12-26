@@ -47,6 +47,16 @@ class FetcherTest {
                 val to = minOf(movie.size, from + 300_000)
                 reply(206, movie.copyOfRange(from, to)).setHeader("Content-Range", "bytes $from-${to - 1}/${movie.size}")
             }
+            path == "/open.mp4" || path == "/open-plain.mp4" -> if (from >= movie.size)
+                reply(416).apply { if (path == "/open.mp4") setHeader("Content-Range", "bytes */" + movie.size) }
+            else {
+                val to = minOf(movie.size, from + 300_000)
+                reply(206, movie.copyOfRange(from, to)).setHeader("Content-Range", "bytes $from-${to - 1}/*")
+            }
+            path == "/open-empty.mp4" -> {
+                val to = minOf(movie.size, from + 300_000)
+                reply(206, movie.copyOfRange(from, to)).setHeader("Content-Range", "bytes $from-${maxOf(from, to - 1)}/*")
+            }
             path == "/norange.mp4" -> reply(200, movie)
             path == "/list.m3u8" -> reply(200, ("#EXTM3U\n" + (0 until 12).joinToString("") {
                 (if (it == 8) "#EXT-X-DISCONTINUITY\n" else "") + "#EXTINF:2,\np$it.ts\n" } + "#EXT-X-ENDLIST").toByteArray())
@@ -78,6 +88,15 @@ class FetcherTest {
     @Test fun fileInChunks() {
         assertArrayEquals(movie, fetch("file", "/movie.mp4").video.single().readBytes())
         assertEquals(3, hits.size)
+    }
+
+    @Test fun fileOfUnknownLengthIsFetchedToTheEnd() {
+        for (path in listOf("/open.mp4", "/open-plain.mp4", "/open-empty.mp4")) {
+            hits.clear()
+            Fetcher.deleteAll(folder.root, 7)
+            assertArrayEquals(path, movie, fetch("file", path).video.single().readBytes())
+            assertEquals(path, 4, hits.size)
+        }
     }
 
     @Test fun fileContinuesWhereItStopped() {

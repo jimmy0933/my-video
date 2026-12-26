@@ -291,16 +291,22 @@ object PageScript {
     fun begin(id: String) = "window.__myVideo&&__myVideo.begin&&__myVideo.begin(" + JSONObject.quote(id) + ")"
     const val END = "window.__myVideo&&__myVideo.end&&__myVideo.end()"
 
+    /** Far beyond any screen, and small enough to calculate with. */
+    private const val FAR = 1_000_000.0
+
+    /** Any page or frame can send this, so impossible numbers must not get to the screen. */
     fun decodeVideos(json: JSONObject): PageVideos {
         val list = json.optJSONArray("list")
         return PageVideos(
-            json.optDouble("width", 0.0).toFloat(),
+            json.optDouble("width", 0.0).takeIf { it in 1.0..FAR }?.toFloat() ?: 0f,
             (0 until (list?.length() ?: 0)).mapNotNull { i ->
                 val v = list!!.optJSONObject(i) ?: return@mapNotNull null
                 fun number(name: String) = v.optDouble(name, 0.0).takeIf { it.isFinite() } ?: 0.0
+                fun place(name: String) = number(name).coerceIn(-FAR, FAR).toFloat()
+                fun size(name: String) = number(name).coerceIn(0.0, FAR).toFloat()
                 PageVideo(
                     v.optString("id"), v.optString("url").takeIf(BrowserAddress::isWebUrl).orEmpty(),
-                    number("l").toFloat(), number("t").toFloat(), number("w").toFloat(), number("h").toFloat(),
+                    place("l"), place("t"), size("w"), size("h"),
                     number("d"), v.optBoolean("p"), v.optString("frame"), v.optString("title").take(300),
                     v.optBoolean("s", true)
                 )

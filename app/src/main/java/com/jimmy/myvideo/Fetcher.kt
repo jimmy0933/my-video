@@ -221,6 +221,8 @@ class Fetcher(
         if (complete.isFile && target.isFile) return
         var drops = 0
         var restarted = false
+        // The server never says how long the file is: it ends where nothing more comes.
+        var open = false
         var lastSize = -1L
         var reported = 0L
         while (true) {
@@ -234,7 +236,7 @@ class Fetcher(
                 val finished = client.newCall(request).execute().use { response ->
                     if (response.code == 416) {
                         val total = response.header("Content-Range")?.substringAfter("*/", "")?.toLongOrNull()
-                        if (have > 0 && total == have) return@use true
+                        if (have > 0 && (total == have || (open && total == null))) return@use true
                         if (restarted) throw HttpStatusException(416)
                         restarted = true
                         target.delete()
@@ -246,10 +248,12 @@ class Fetcher(
                         throw FatalException("網站回傳網頁而不是影片，連結可能已過期；請回到網頁重新播放再試")
                     val body = response.body ?: throw IOException("空白內容")
                     val total: Long
+                    val before = have
                     if (response.code == 206) {
                         val range = Http.contentRange(response.header("Content-Range"))
                         if (range == null || range.first != have) throw FatalException("伺服器的續傳位置不一致")
                         total = range.second
+                        open = total <= 0
                     } else {
                         have = 0L
                         total = body.contentLength()
@@ -270,7 +274,7 @@ class Fetcher(
                             }
                         }
                     }
-                    if (total > 0) have >= total else true
+                    if (total > 0) have >= total else response.code != 206 || have == before
                 }
                 if (finished) {
                     if (target.length() < 1024L) throw FatalException("下載到的內容不是完整影片")
