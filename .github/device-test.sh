@@ -17,7 +17,7 @@ gms="Killing [0-9]*:$app/.*depends on provider com.google.android.gms/"
 run() {
   timeout 420 adb shell am instrument -w -r -e class "$app.DeviceTest#$1" "$app.test/androidx.test.runner.AndroidJUnitRunner" > "$out/$1.txt" 2>&1
 }
-for t in plainFile hlsTransportStream hlsWithSeparateSound dash discontinuityWithAdvertisement longVideoKeepsPlaying oldDownloadIsRepaired webPageVideosAreFoundAndDownloaded adsAreBlocked videosAreFoundWithoutPlayingThem newWindowsOfOtherSitesStayAway commonFormatsPlay timelineSettings controlsHide tapsNearTimelineDoNotPause pastDownloadsAreKept swipesWorkWhileZoomed; do
+for t in plainFile hlsTransportStream hlsWithSeparateSound dash discontinuityWithAdvertisement longVideoKeepsPlaying oldDownloadIsRepaired webPageVideosAreFoundAndDownloaded adsAreBlocked videosAreFoundWithoutPlayingThem newWindowsOfOtherSitesStayAway commonFormatsPlay timelineSettings controlsHide tapsNearTimelineDoNotPause pastDownloadsAreKept logIsShownWithoutNames cancellingAConversionKeepsTheVideo swipesWorkWhileZoomed; do
   timeout 60 adb wait-for-device || { echo "FAILED $t: no emulator"; failed=1; continue; }
   before=$(grep -c "$gms" $out/logcat.txt)
   run "$t"

@@ -30,7 +30,9 @@ data class StreamChoice(
     val origin: String = "",
     val userAgent: String = "",
     /** This is (as far as can be told) the video that was playing. */
-    val playing: Boolean = false
+    val playing: Boolean = false,
+    /** Named by a master playlist, with everything that says about it (separate sound, quality). */
+    val listed: Boolean = false
 ) {
     val detail: String get() = listOfNotNull(
         kind.uppercase().takeIf { it != "FILE" } ?: extension.uppercase(),
@@ -91,7 +93,7 @@ object Resolver {
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            AppLog.log("偵測", source.kind + " " + source.url.substringBefore('?').takeLast(90) +
+                            AppLog.log("偵測", source.kind + " " + source.url +
                                 " 失敗：" + e.message)
                             failures += BrowserAddress.host(source.url) + "：" + (e.message ?: "無法讀取")
                             emptyList()
@@ -99,7 +101,7 @@ object Resolver {
                     }
                 }
             }.awaitAll().flatten()
-        }.filterNot { it.url in children && it.kind == MediaUrl.HLS && it.height == 0 }
+        }.filterNot { it.url in children && it.kind == MediaUrl.HLS && !it.listed }
             .distinctBy { it.url.substringBefore('#') + "|" + it.videoTrack }
         Result(rank(found, request), failures.distinct())
     }
@@ -194,7 +196,9 @@ object Resolver {
         var problem: Exception? = null
         for (variant in variants.take(3)) {
             try {
-                first = Http.text(variant.url, template.referer, template.origin, template.userAgent)
+                val page = Http.text(variant.url, template.referer, template.origin, template.userAgent)
+                first = page.text
+                children += page.url
                 break
             } catch (e: IOException) {
                 problem = e
@@ -211,7 +215,7 @@ object Resolver {
                     else -> "自動畫質"
                 },
                 url = it.url, audioUrl = it.audioUrl, height = it.height, seconds = seconds,
-                sizeBytes = estimate(seconds, it.bandwidth), sizeEstimated = true
+                sizeBytes = estimate(seconds, it.bandwidth), sizeEstimated = true, listed = true
             )
         }
     }

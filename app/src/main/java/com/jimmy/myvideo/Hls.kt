@@ -59,14 +59,16 @@ object Hls {
 
     fun variants(text: String, base: String): List<HlsVariant> {
         val lines = text.lines().map(String::trim)
+        // Per group the default sound, else the first. Without an address it is inside the video itself.
         val audio = HashMap<String, String>()
+        val defaults = HashSet<String>()
         for (line in lines) {
             if (!line.startsWith("#EXT-X-MEDIA:")) continue
             val a = attributes(line)
             if (a["TYPE"] != "AUDIO") continue
             val group = a["GROUP-ID"] ?: continue
-            val uri = a["URI"] ?: continue
-            if (group !in audio || a["DEFAULT"] == "YES") audio[group] = resolve(base, uri)
+            val default = a["DEFAULT"] == "YES" && defaults.add(group)
+            if (group !in audio || default) audio[group] = a["URI"]?.let { resolve(base, it) }.orEmpty()
         }
         val found = mutableListOf<HlsVariant>()
         lines.forEachIndexed { i, line ->

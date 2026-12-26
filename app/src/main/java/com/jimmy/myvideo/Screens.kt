@@ -21,6 +21,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -132,7 +135,14 @@ fun DownloadsScreen(items: List<DownloadRecord>, lastPlayed: Long, onBack: () ->
         }
     }
     deleting?.let { item ->
-        AlertDialog(
+        // Its video is finished and stays; only the conversion can be cancelled here.
+        if (item.converting) AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("取消轉檔？") },
+            text = { Text(item.title + "\n\n原本的影片會保留。") },
+            confirmButton = { TextButton({ DownloadService.cancelConvert(context, item.id); deleting = null }) { Text("取消轉檔", color = Red) } },
+            dismissButton = { TextButton({ deleting = null }) { Text("繼續轉檔") } }
+        ) else AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(if (item.state == State.DONE) "刪除這部影片？" else "取消這個下載？") },
             text = { Text(item.title) },
@@ -257,11 +267,41 @@ fun PagesScreen(title: String, load: () -> List<SavedPage>, onBack: () -> Unit, 
     }
 }
 
+/** The log as it would be copied, the newest line at the bottom. */
+@Composable
+private fun LogScreen(onBack: () -> Unit, message: (String) -> Unit) {
+    val context = LocalContext.current
+    var round by remember { mutableIntStateOf(0) }
+    var lines by remember { mutableStateOf(emptyList<String>()) }
+    val list = rememberLazyListState()
+    BackHandler(onBack = onBack)
+    LaunchedEffect(round) {
+        lines = withContext(Dispatchers.IO) { AppLog.report(context).trimEnd().lines() }
+        list.scrollToItem(lines.lastIndex)
+    }
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        PageHeader("Log", onBack) {
+            TextButton({ round++ }) { Text("更新") }
+            TextButton({ AppLog.copy(context); message("已複製 Log") }) { Text("複製") }
+        }
+        SelectionContainer(Modifier.weight(1f)) {
+            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(12.dp)) {
+                itemsIndexed(lines) { _, line ->
+                    Text(line, color = Soft, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var folder by remember { mutableStateOf(Settings.folderLabel(context)) }
+    val scroll = rememberScrollState()
+    var showLog by rememberSaveable { mutableStateOf(false) }
+    if (showLog) return LogScreen({ showLog = false }, message)
     BackHandler(onBack = onBack)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) scope.launch {
@@ -279,7 +319,7 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
             } else message("無法使用這個資料夾：" + (problem.message ?: "沒有權限"))
         }
     }
-    Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(scroll)) {
         PageHeader("設定", onBack)
         @Composable
         fun section(title: String, content: @Composable ColumnScope.() -> Unit) = Column(
@@ -363,9 +403,10 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
         }
         section("Log") {
             var size by remember { mutableLongStateOf(AppLog.size(context)) }
-            Text("下載或播放有問題時，複製 Log 貼給開發者就能查原因。內容含影片標題與網站，不含密碼或 Cookie。", color = Soft)
+            Text("下載或播放有問題時，複製 Log 貼給開發者就能查原因。內容含網站名稱；影片名稱已遮蔽，也不含密碼或 Cookie。", color = Soft)
             Text(if (size > 0) "目前 " + Sizes.label(size) else "目前沒有記錄", color = Soft, modifier = Modifier.padding(top = 6.dp))
             Row {
+                TextButton({ showLog = true }, enabled = size > 0) { Text("查看 Log") }
                 TextButton({ AppLog.copy(context); message("已複製 Log") }, enabled = size > 0) { Text("複製 Log") }
                 TextButton({ AppLog.clear(context); size = 0; message("已清除舊的 Log") }, enabled = size > 0) {
                     Text("清除", color = if (size > 0) Red else Soft)

@@ -124,7 +124,7 @@ fun PlayerScreen(
         fun state() = " 狀態=" + listOf("", "閒置", "緩衝", "就緒", "結束").getOrElse(player.playbackState) { "?" } +
             " 位置=" + player.currentPosition + " 已緩衝=" + player.bufferedPosition + " 長度=" + player.duration +
             " 播放=" + player.playWhenReady + "/" + player.isPlaying + " 暫停原因=" + player.playbackSuppressionReason
-        AppLog.log("播放", "開啟 " + item.title.take(40) + " " + item.uri)
+        AppLog.log("播放", "開啟 " + item.logName + " " + item.uri)
         val watch = scope.launch {
             // Says in the log why a video that should be running stands still.
             var last = -1L
@@ -140,7 +140,7 @@ fun PlayerScreen(
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) =
                 AppLog.log("播放", (if (playWhenReady) "播放" else "暫停") + " 原因=" + reason + state())
             override fun onPlayerError(error: PlaybackException) {
-                AppLog.error("播放", item.title + "（" + error.errorCodeName + "）" + MediaCheck.describe(context, Uri.parse(item.uri)), error)
+                AppLog.error("播放", item.logName + "（" + error.errorCodeName + "）" + MediaCheck.describe(context, Uri.parse(item.uri)), error)
                 problem = when (error.errorCode) {
                     PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "找不到影片檔，可能已被移動或刪除。"
                     in 4000..4999 -> "手機無法解碼這部影片。" +

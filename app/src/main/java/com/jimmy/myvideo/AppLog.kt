@@ -7,11 +7,36 @@ import java.util.Date
 import java.util.Locale
 
 /**
+ * Takes names of videos out of a line for the log: they appear in addresses and paths, also in
+ * those inside error messages. The site, the kind of file and the rest stay, to find the cause.
+ */
+object LogMask {
+    private const val TYPES = "mp4|m4v|mov|webm|mkv|ts|m4s|m3u8|m3u|mpd"
+    private val address = Regex("(?i)\\b(https?|content)://([^/\\s\"'<>?#]*)([^\\s\"'<>]*)")
+    private val type = Regex("(?i)\\.($TYPES)$")
+    // Names on the phone may contain spaces: up to the last file type in the line, else all of it.
+    private val path = Regex("(?i)(?:(?:file://)?/(?:storage|sdcard|mnt|data/media)/|\\b(?:primary|[0-9a-f]{4}-[0-9a-f]{4}):)" +
+        "(?:[^\\n]*\\.($TYPES)(?![a-z0-9])|[^\\n]*)")
+
+    fun mask(text: String): String = text.replace(address) { m ->
+        val (scheme, host, rest) = m.destructured
+        when {
+            // Only a number in the phone's own media list.
+            scheme.equals("content", true) && host == "media" -> m.value
+            rest.length <= 1 -> m.value
+            else -> scheme + "://" + host + "/***" + type.find(rest.substringBefore('?').substringBefore('#'))?.value.orEmpty()
+        }
+    }.replace(path) { m -> "***" + m.groupValues[1].let { if (it.isEmpty()) "" else ".$it" } }
+}
+
+/**
  * Small on-device diagnostic log (複製 Log). Kept private to the app,
  * trimmed to a few hundred KB, and meant to be copied into a bug report.
  */
 object AppLog {
-    private const val FILE = "app.log"
+    private const val FILE = "app-log.txt"
+    /** Written by versions up to 1.0.x that still named the videos. */
+    private const val OLD_FILE = "app.log"
     private const val MAX_BYTES = 200_000L
     private val lock = Any()
     private val format = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
@@ -23,6 +48,7 @@ object AppLog {
         val first = appContext == null
         appContext = context.applicationContext
         if (first) {
+            writer.execute { File(context.applicationContext.filesDir, OLD_FILE).delete() }
             logCrashes(context.applicationContext)
             logLastExit(context.applicationContext)
         }
@@ -75,7 +101,7 @@ object AppLog {
                     // Keep only the newest half.
                     file.writeText(file.readText().takeLast((MAX_BYTES / 2).toInt()))
                 }
-                file.appendText(line)
+                file.appendText(LogMask.mask(line))
             }
         }
     }

@@ -33,6 +33,9 @@ data class DownloadRecord(
     /** A finished video is being converted; when that stops early, the video itself is kept. */
     val converting: Boolean = false
 ) {
+    /** Stands for the video in the log, which must not name it. */
+    val logName get() = "影片#" + id % 100_000
+
     fun stopped(state: State, message: String) =
         if (converting) copy(state = State.DONE, converting = false, progress = 100,
             message = "沒有完成轉檔，原本的影片仍保留" + if (message.isBlank()) "" else "：$message")

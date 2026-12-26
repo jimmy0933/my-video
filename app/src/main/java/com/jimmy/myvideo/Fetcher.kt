@@ -26,7 +26,7 @@ class Fetcher(
     private val dir: File,
     private val item: DownloadRecord,
     private val client: OkHttpClient,
-    private val readText: (String) -> String,
+    private val readText: (String) -> Http.Page,
     /** 0..1 done, bytes so far. */
     private val onProgress: (Double, Long) -> Unit
 ) {
@@ -49,7 +49,7 @@ class Fetcher(
         var singleVideo = false
         var singleAudio = false
         if (item.kind == MediaUrl.DASH) {
-            val info = Dash.parse(readText(item.url), item.url)
+            val info = readText(item.url).let { Dash.parse(it.text, it.url) }
             val v = info.videos.firstOrNull { it.id == item.videoTrack } ?: info.videos.first()
             val a = info.tracks.firstOrNull { !it.video && it.id == item.audioTrack } ?: info.bestAudio
             video = listOf(v.part)
@@ -57,9 +57,9 @@ class Fetcher(
             singleVideo = v.singleFile
             singleAudio = a?.singleFile == true
         } else {
-            video = Hls.parts(readText(item.url), item.url)
+            video = readText(item.url).let { Hls.parts(it.text, it.url) }
             audio = if (item.audioUrl.isBlank()) emptyList()
-                else Hls.parts(readText(item.audioUrl), item.audioUrl)
+                else readText(item.audioUrl).let { Hls.parts(it.text, it.url) }
         }
         val videoFiles = video.indices.map { file("v$it") }
         val audioFiles = audio.indices.map { file("a$it") }

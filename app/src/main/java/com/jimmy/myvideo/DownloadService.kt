@@ -53,6 +53,10 @@ class DownloadService : Service() {
             start(context, id)
         }
 
+        /** Stops only the conversion; the finished video stays. Nothing happens when it is already over. */
+        fun cancelConvert(context: Context, id: Long) =
+            DownloadStore.patch(context, id) { if (it.converting) it.stopped(State.PAUSED, "") else it }
+
         fun delete(context: Context, item: DownloadRecord, withFile: Boolean) {
             // A running job notices that its record is gone and cleans up after itself.
             DownloadStore.remove(context, item.id)
@@ -122,7 +126,7 @@ class DownloadService : Service() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                AppLog.error("下載", "失敗 " + item.title, e)
+                AppLog.error("下載", "失敗 " + item.logName, e)
                 val reason = if (Fetcher.isDiskFull(e)) "手機儲存空間不足，請清出空間後按「繼續」"
                     else e.message ?: "下載中斷"
                 DownloadStore.patch(this@DownloadService, item.id) {
@@ -157,7 +161,7 @@ class DownloadService : Service() {
             }
         }
         if (item.converting) return convert(item, File(dir, item.id.toString() + ".convert.mp4"), checkActive, ::status)
-        AppLog.log("下載", "開始 " + item.kind + " " + item.label + " " + item.url.substringBefore('?').takeLast(100))
+        AppLog.log("下載", "開始 " + item.logName + " " + item.kind + " " + item.label + " " + item.url)
 
         var result = merged
         var extension = "mp4"
@@ -237,7 +241,7 @@ class DownloadService : Service() {
         }
         DownloadHistory.add(this, item.copy(bytes = size))
         Fetcher.deleteAll(dir, item.id)
-        AppLog.log("下載", "完成 " + Sizes.label(size) + " " + item.title)
+        AppLog.log("下載", "完成 " + Sizes.label(size) + " " + item.logName)
         notifications.notify(10_000 + (item.id % 100_000L).toInt(),
             Notification.Builder(this, DONE_CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("下載完成").setContentText(item.title).setAutoCancel(true)
@@ -246,7 +250,7 @@ class DownloadService : Service() {
 
     private suspend fun convert(item: DownloadRecord, target: File, checkActive: () -> Unit, status: (String, Int, Long?) -> Unit) {
         val old = android.net.Uri.parse(item.uri)
-        AppLog.log("轉檔", "開始 " + item.title + "：" + MediaCheck.describe(this, old))
+        AppLog.log("轉檔", "開始 " + item.logName + "：" + MediaCheck.describe(this, old))
         try {
             requireSpace(item.bytes)
             val repair = Remuxer.needsRepair(this, old)

@@ -22,6 +22,9 @@ class HttpStatusException(val code: Int) : IOException(
 }
 
 object Http {
+    /** A text, and where it really came from: relative addresses in it start there, not at the address asked for. */
+    data class Page(val url: String, val text: String)
+
     const val FALLBACK_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
@@ -84,10 +87,10 @@ object Http {
         return output.toString("UTF-8")
     }
 
-    fun text(url: String, referer: String, origin: String, userAgent: String): String =
+    fun text(url: String, referer: String, origin: String, userAgent: String): Page =
         client.newCall(request(url, referer, origin, userAgent).build()).execute().use {
             if (!it.isSuccessful) throw HttpStatusException(it.code)
-            readText(it)
+            Page(it.request.url.toString(), readText(it))
         }
 
     /** (start, total) of "bytes 0-99/1234"; total is -1 when unknown. */

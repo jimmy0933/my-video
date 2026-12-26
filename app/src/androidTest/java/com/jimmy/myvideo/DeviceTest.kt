@@ -594,6 +594,56 @@ class DeviceTest {
         assertTrue(DownloadHistory.items.value.none { it.id == item.id })
     }
 
+    private fun nodes(): List<android.view.accessibility.AccessibilityNodeInfo> {
+        fun all(node: android.view.accessibility.AccessibilityNodeInfo?): List<android.view.accessibility.AccessibilityNodeInfo> =
+            if (node == null) emptyList() else listOf(node) + (0 until node.childCount).flatMap { all(node.getChild(it)) }
+        return all(screen())
+    }
+
+    private fun label(node: android.view.accessibility.AccessibilityNodeInfo) = (node.text ?: node.contentDescription)?.toString().orEmpty()
+
+    private fun tap(text: String) = generateSequence(waitFor("畫面上的 $text", 30) { nodes().firstOrNull { label(it) == text } }) { it.parent }
+        .first { it.isClickable }.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+
+    /** The log can be read in the settings and never names a video. */
+    @Test fun logIsShownWithoutNames() {
+        val item = fetch("file", "/movie_180p.mp4")
+        assertEquals(State.DONE, item.state)
+        val log = waitFor("Log", 10) { AppLog.read(context).takeIf { "完成" in it && item.logName in it } }
+        assertFalse(log, item.title in log || "movie_180p" in log)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.page = Page.SETTINGS }
+            waitFor("查看 Log 鈕", 30) {
+                nodes().firstOrNull { label(it) == "查看 Log" }
+                    ?: null.also { nodes().firstOrNull { it.isScrollable && it.actionList.contains(
+                        android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD) }
+                        ?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }
+            }
+            tap("查看 Log")
+            waitFor("Log 內容", 30) { nodes().firstOrNull { "[" in label(it) && "]" in label(it) } }
+            screenshot("log")
+        }
+    }
+
+    /** The bin next to a video being converted stops that and keeps the video. */
+    @Test fun cancellingAConversionKeepsTheVideo() {
+        val item = fetch("file", "/movie_180p.mp4")
+        assertEquals(State.DONE, item.state)
+        ActivityScenario.launch<MainActivity>(android.content.Intent(context, MainActivity::class.java)
+            .putExtra(MainActivity.OPEN_DOWNLOADS, true)).use {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                DownloadStore.patch(context, item.id) { it.copy(state = State.RUNNING, converting = true, message = "轉檔中") }
+            }
+            waitFor("轉檔中", 30) { nodes().firstOrNull { "轉檔中" in label(it) } }
+            tap("刪除") // the newest one is the first in the list
+            waitFor("說明", 30) { nodes().firstOrNull { "原本的影片會保留" in label(it) } }
+            screenshot("cancel-convert")
+            tap("取消轉檔")
+            waitFor("轉檔取消", 10) { DownloadStore.get(item.id)?.takeIf { it.state == State.DONE && !it.converting } }
+            context.contentResolver.openFileDescriptor(Uri.parse(item.uri), "r")!!.close()
+        }
+    }
+
     /** Two fingers moving apart on the picture, [shift] = both also moving down by that much. */
     private fun twoFingers(x: Float, y: Float, from: Float, to: Float, shift: Float = 0f) {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation

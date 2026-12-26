@@ -24,6 +24,18 @@ sound.m3u8""", base)
         assertEquals(800000L, v[1].bandwidth)
     }
 
+    @Test fun defaultSoundIsChosen() {
+        fun sound(vararg media: String) = Hls.variants("#EXTM3U\n" +
+            media.joinToString("") { "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",$it\n" } +
+            "#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO=\"a\"\nv.m3u8", "https://a.com/m.m3u8").single().audioUrl
+        val spanish = "LANGUAGE=\"es\",DEFAULT=NO,URI=\"es.m3u8\""
+        // Without an address the sound is inside the video itself.
+        assertEquals("", sound("LANGUAGE=\"zh\",DEFAULT=YES", spanish))
+        assertEquals("", sound(spanish, "LANGUAGE=\"zh\",DEFAULT=YES"))
+        assertEquals("https://a.com/zh.m3u8", sound(spanish, "LANGUAGE=\"zh\",DEFAULT=YES,URI=\"zh.m3u8\""))
+        assertEquals("https://a.com/es.m3u8", sound(spanish))
+    }
+
     @Test fun mediaPlaylistParts() {
         val text = """#EXTM3U
 #EXT-X-MAP:URI="init.mp4",BYTERANGE="100@0"
