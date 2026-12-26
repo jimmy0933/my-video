@@ -605,6 +605,35 @@ class DeviceTest {
     private fun tap(text: String) = generateSequence(waitFor("畫面上的 $text", 30) { nodes().firstOrNull { label(it) == text } }) { it.parent }
         .first { it.isClickable }.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
 
+    /** A file that is no video must not stay, or "continue" would only find it again. */
+    @Test fun unplayableFileIsNotKept() {
+        val item = fetch("file", "/hls.min.js")
+        assertEquals(State.FAILED, item.state)
+        assertTrue(item.message, "重新下載" in item.message)
+        assertEquals(emptyList<String>(), DownloadService.tempDir(context).list().orEmpty().filter { it.startsWith("${item.id}.") })
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.delete(context, item, true) }
+    }
+
+    /** Deleted elsewhere = gone; on a card that is not in the phone = not gone. */
+    @Test fun onlyDeletedVideosAreGone() {
+        val item = fetch("file", "/movie_180p.mp4")
+        val uri = Uri.parse(item.uri)
+        assertFalse(VideoSaver.isGone(context, uri))
+        VideoSaver.delete(context, uri)
+        assertTrue(VideoSaver.isGone(context, uri))
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.adoptShellPermissionIdentity(android.Manifest.permission.MANAGE_DOCUMENTS)
+        try {
+            val card = Uri.parse("content://com.android.externalstorage.documents/tree/1234-ABCD%3AMovies/document/1234-ABCD%3AMovies%2Fa.mp4")
+            val problem = runCatching { context.contentResolver.openFileDescriptor(card, "r")?.close() }.exceptionOrNull()
+            android.util.Log.i("CARD", "missing card: $problem")
+            assertNotNull(problem)
+            assertFalse(VideoSaver.isGone(context, card))
+        } finally {
+            automation.dropShellPermissionIdentity()
+        }
+    }
+
     /** The log can be read in the settings and never names a video. */
     @Test fun logIsShownWithoutNames() {
         val item = fetch("file", "/movie_180p.mp4")

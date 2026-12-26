@@ -64,6 +64,11 @@ class AddressTest {
         assertEquals("example.com", AdFilter.site("a.b.Example.com"))
         assertEquals("example.com.tw", AdFilter.site("www.example.com.tw"))
         assertEquals("127.0.0.1", AdFilter.site("127.0.0.1"))
+        // Short names are sites of their own, not a kind of ending.
+        for (host in listOf("abc.tv", "www.abc.tv", "cdn.www.abc.tv")) assertEquals("abc.tv", AdFilter.site(host))
+        assertEquals("bbc.co.uk", AdFilter.site("www.bbc.co.uk"))
+        assertTrue(PopupFilter.allows("www.abc.tv", "abc.tv"))
+        assertFalse(PopupFilter.allows("one.com.tw", "two.com.tw"))
         assertTrue(AdFilter.allowed("m.example.com", setOf("example.com")))
         assertFalse(AdFilter.allowed("example.org", setOf("example.com")))
     }

@@ -79,6 +79,19 @@ object VideoSaver {
         }
     }
 
+    /** True only when the file was really deleted, not while the card it is on is just taken out. */
+    fun isGone(context: Context, uri: Uri): Boolean {
+        val resolver = context.contentResolver
+        val problem = runCatching { resolver.openFileDescriptor(uri, "r")?.close() }.exceptionOrNull()
+        if (problem !is java.io.FileNotFoundException) return false
+        if (!DocumentsContract.isTreeUri(uri)) return true
+        return runCatching {
+            val folder = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+            resolver.query(folder, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
+                ?.use { it.moveToFirst() } == true
+        }.getOrDefault(false)
+    }
+
     fun delete(context: Context, uri: Uri) {
         runCatching {
             if (DocumentsContract.isDocumentUri(context, uri))

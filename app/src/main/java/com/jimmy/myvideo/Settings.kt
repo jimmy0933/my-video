@@ -46,7 +46,9 @@ object Settings {
     fun setFloatBlock(context: Context, on: Boolean) = prefs(context).edit().putBoolean("floatblock", on).apply()
 
     /** Sites on which ads are left alone. */
-    fun adSites(context: Context): Set<String> = prefs(context).getStringSet("adsites", null).orEmpty().toSet()
+    fun adSites(context: Context): Set<String> =
+        // Versions up to 1.0.13 kept short names with the part before them, like www.abc.tv.
+        prefs(context).getStringSet("adsites", null).orEmpty().map(AdFilter::site).toSet()
     fun setAdSites(context: Context, sites: Set<String>) =
         prefs(context).edit().putStringSet("adsites", sites.toSet()).apply()
 

@@ -40,11 +40,18 @@ object AdFilter {
         return false
     }
 
+    /**
+     * What countries put before their two letters (com.tw, co.uk). Not told by length: in
+     * www.abc.tv the short part is the name of the site itself.
+     */
+    const val SECOND_LEVEL = "ac|co|com|ed|edu|go|gob|gouv|gov|govt|gr|idv|lg|ltd|mil|ne|net|nhs|nom|or|org|plc|re|sch"
+    private val secondLevel = SECOND_LEVEL.split('|').toSet()
+
     /** "a.b.example.com" -> "example.com", "x.example.com.tw" -> "example.com.tw" */
     fun site(host: String): String {
         val parts = host.lowercase().split('.')
         if (parts.size <= 2 || parts.last().all(Char::isDigit)) return host.lowercase()
-        return parts.takeLast(if (parts.last().length == 2 && parts[parts.size - 2].length <= 3) 3 else 2).joinToString(".")
+        return parts.takeLast(if (parts.last().length == 2 && parts[parts.size - 2] in secondLevel) 3 else 2).joinToString(".")
     }
 
     /** True when [host] is one of the sites the user turned ad blocking off for. */
@@ -180,7 +187,7 @@ object AdScript {
   function site(h) {
     var p = h.toLowerCase().split('.');
     if (p.length <= 2 || /^\d+$/.test(p[p.length - 1])) return h.toLowerCase();
-    return p.slice(p[p.length - 1].length === 2 && p[p.length - 2].length <= 3 ? -3 : -2).join('.');
+    return p.slice(p[p.length - 1].length === 2 && /^(${AdFilter.SECOND_LEVEL})$/.test(p[p.length - 2]) ? -3 : -2).join('.');
   }
   // The page in the address bar decides, also for the frames inside it.
   var above = location.ancestorOrigins, page = location.hostname;

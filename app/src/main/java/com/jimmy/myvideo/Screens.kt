@@ -69,10 +69,8 @@ fun DownloadsScreen(items: List<DownloadRecord>, lastPlayed: Long, onBack: () ->
     // Drop entries whose file was deleted in another app, so the list has no dead items.
     LaunchedEffect(Unit) {
         val gone = withContext(Dispatchers.IO) {
-            DownloadStore.items.value.filter { it.state == State.DONE && it.uri.isNotBlank() }.filter { item ->
-                runCatching { context.contentResolver.openFileDescriptor(Uri.parse(item.uri), "r")?.close() }
-                    .exceptionOrNull() is java.io.FileNotFoundException
-            }
+            DownloadStore.items.value.filter { it.state == State.DONE && it.uri.isNotBlank() }
+                .filter { VideoSaver.isGone(context, Uri.parse(it.uri)) }
         }
         gone.forEach { DownloadStore.remove(context, it.id) }
     }

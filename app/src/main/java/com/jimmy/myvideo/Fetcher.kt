@@ -305,6 +305,11 @@ class Fetcher(
             it.message.orEmpty().contains("ENOSPC") || it.message.orEmpty().contains("No space left", true)
         }
 
+        /** Files of downloads that are not in [ids]. */
+        fun leftovers(dir: File, ids: Set<Long>): List<File> = dir.listFiles().orEmpty().filter { f ->
+            f.name.substringBefore('.').toLongOrNull()?.let { it !in ids } == true
+        }
+
         fun deleteAll(dir: File, id: Long) {
             dir.listFiles { f -> f.name.startsWith("$id.") }?.forEach { it.delete() }
         }

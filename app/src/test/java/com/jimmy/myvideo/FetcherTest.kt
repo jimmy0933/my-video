@@ -99,6 +99,12 @@ class FetcherTest {
         }
     }
 
+    @Test fun leftoversBelongToNoEntry() {
+        for (name in listOf("7.v0", "7.v0.ok", "8.state", "note.txt")) File(folder.root, name).writeText("x")
+        assertEquals(listOf("8.state"), Fetcher.leftovers(folder.root, setOf(7L)).map { it.name })
+        assertTrue(Fetcher.leftovers(File(folder.root, "missing"), emptySet()).isEmpty())
+    }
+
     @Test fun fileContinuesWhereItStopped() {
         File(folder.root, "7.v0").writeBytes(movie.copyOf(650_000))
         assertArrayEquals(movie, fetch("file", "/movie.mp4").video.single().readBytes())

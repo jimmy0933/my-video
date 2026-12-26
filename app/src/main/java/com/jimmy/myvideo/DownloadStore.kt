@@ -65,7 +65,6 @@ data class DownloadRecord(
 object DownloadStore {
     private const val PREF = "downloads"
     private const val KEY = "items"
-    private const val MAX = 300
     private val flow = MutableStateFlow<List<DownloadRecord>>(emptyList())
     val items: StateFlow<List<DownloadRecord>> = flow
     private var loaded = false
@@ -74,9 +73,10 @@ object DownloadStore {
     fun init(context: Context) {
         if (loaded) return
         loaded = true
-        val json = runCatching {
+        val saved = runCatching {
             JSONArray(context.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, "[]"))
-        }.getOrDefault(JSONArray())
+        }.getOrNull()
+        val json = saved ?: JSONArray()
         flow.value = (0 until json.length()).mapNotNull { i ->
             runCatching { DownloadRecord.fromJson(json.getJSONObject(i)) }.getOrNull()
         }.map {
@@ -84,6 +84,11 @@ object DownloadStore {
             if (it.state == State.RUNNING || it.state == State.QUEUED)
                 it.stopped(State.PAUSED, if (it.converting) "App 已被關閉" else "上次下載被中斷，請按「繼續」")
             else it
+        }
+        // Nothing runs yet, so what belongs to no entry was left behind.
+        if (saved != null && json.length() == flow.value.size) {
+            val left = Fetcher.leftovers(DownloadService.tempDir(context), flow.value.map { it.id }.toSet())
+            if (left.isNotEmpty()) kotlin.concurrent.thread(name = "leftovers") { left.forEach { it.delete() } }
         }
         DownloadHistory.init(context, flow.value.filter { it.state == State.DONE })
     }
@@ -103,7 +108,7 @@ object DownloadStore {
             extension = choice.extension, referer = choice.referer, origin = choice.origin,
             userAgent = choice.userAgent, pageUrl = pageUrl, folder = Settings.folder(context)
         )
-        flow.value = (listOf(item) + flow.value).take(MAX)
+        flow.value = listOf(item) + flow.value
         persist(context)
         return item
     }

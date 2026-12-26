@@ -163,6 +163,14 @@ class DownloadService : Service() {
         if (item.converting) return convert(item, File(dir, item.id.toString() + ".convert.mp4"), checkActive, ::status)
         AppLog.log("下載", "開始 " + item.logName + " " + item.kind + " " + item.label + " " + item.url)
 
+        /** What cannot be played is not kept: "continue" would only find the same bad file again. */
+        fun verify(file: File) = try {
+            Remuxer(checkActive) {}.verify(file)
+        } catch (e: IOException) {
+            Fetcher.deleteAll(dir, item.id)
+            throw IOException(e.message + "；按「繼續」會重新下載", e)
+        }
+
         var result = merged
         var extension = "mp4"
         var note = ""
@@ -174,7 +182,7 @@ class DownloadService : Service() {
             if (item.kind == MediaUrl.FILE) {
                 result = fetched.video.single()
                 extension = MediaUrl.realExtension(result) ?: item.extension
-                Remuxer(checkActive) {}.verify(result)
+                verify(result)
             } else {
                 val size = (fetched.video + fetched.audio).sumOf { it.length() }
                 requireSpace(size)
@@ -212,7 +220,7 @@ class DownloadService : Service() {
                             throw IOException("影片已下載，但手機無法合併這種格式：" + e.message, e)
                         result = fetched.video.single()
                         extension = MediaUrl.realExtension(result) ?: if (fetched.fragmented) "mp4" else "ts"
-                        remuxer.verify(result)
+                        verify(result)
                         note = "無法整理成標準 MP4，已保留原始串流，部分播放器可能打不開"
                     }
                 }
