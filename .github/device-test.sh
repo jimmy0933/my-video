@@ -36,5 +36,6 @@ for n in $(adb shell run-as $app ls files | tr -d '\r' | grep '\.png$'); do adb 
 # How the long film was stored: order of the samples in the file, and their times.
 f=$(adb shell ls -S /sdcard/Movies/MyVideo | tr -d '\r' | head -1)
 adb pull "/sdcard/Movies/MyVideo/$f" long.mp4 && python3 .github/mp4-layout.py long.mp4 | tee $out/layout.txt
+python3 .github/release-test.py || failed=1
 adb get-state || echo "the emulator itself is gone"
 exit $failed

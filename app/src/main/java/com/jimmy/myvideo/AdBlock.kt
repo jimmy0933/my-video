@@ -6,15 +6,8 @@ import java.nio.ByteBuffer
 
 /** Decides which hosts belong to advertising. Everything is looked up on the phone. */
 object AdFilter {
-    // Whole networks; the list below often names only some of their hosts.
-    private val networks = setOf(
-        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
-        "googletagservices.com", "adnxs.com", "exoclick.com", "exosrv.com",
-        "popads.net", "popcash.net", "propellerads.com", "onclickads.net",
-        "trafficjunky.net", "juicyads.com", "hilltopads.net", "adsterra.com",
-        "adskeeper.com", "ad-maven.com", "galaksion.com", "magsrv.com", "tsyndicate.com",
-        "onclckmn.com", "taboola.com", "outbrain.com", "mgid.com"
-    )
+    // Whole networks of which the list below names only some hosts.
+    private val networks = setOf("adsterra.com", "galaksion.com", "onclckmn.com")
 
     /** Sorted 64-bit hashes, see tools/update-ad-hosts.py. */
     @Volatile private var hashes = LongArray(0)

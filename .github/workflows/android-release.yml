@@ -35,11 +35,11 @@ jobs:
           set -euo pipefail
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Test and compile debug APK
+      - name: Test
         shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug "-PbuildVersionCode=$GITHUB_RUN_NUMBER"
+          gradle --no-daemon --stacktrace :app:testDebugUnitTest "-PbuildVersionCode=$GITHUB_RUN_NUMBER"
 
       - name: Restore and verify signing key from Actions
         shell: bash
@@ -89,7 +89,6 @@ jobs:
           # Unique file name avoids stale cached bytes when updating latest.
           apk_name="my-video-v${GITHUB_RUN_NUMBER}.apk"
           cp "$APK" "$apk_name"
-          test "$(stat -c %s "$APK")" -eq "$(stat -c %s "$apk_name")"
           cmp -s "$APK" "$apk_name"
           apk_sha="$(sha256sum "$apk_name" | cut -d' ' -f1)"
           echo "APK_NAME=$apk_name" >> "$GITHUB_ENV"

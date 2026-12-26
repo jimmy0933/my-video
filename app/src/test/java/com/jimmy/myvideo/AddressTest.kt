@@ -44,15 +44,15 @@ class AddressTest {
     }
 
     @Test fun adFilter() {
-        assertTrue(AdFilter.blocks("ads.doubleclick.net"))
-        assertFalse(AdFilter.blocks("notdoubleclick.net"))
+        assertTrue(AdFilter.blocks("ads.adsterra.com"))
+        assertFalse(AdFilter.blocks("notadsterra.com"))
         assertFalse(AdFilter.blocks("example.com"))
     }
 
     @Test fun adListInTheApp() {
         assertFalse(AdFilter.blocks("region1.google-analytics.com"))
         AdFilter.load(java.io.File("src/main/assets/adhosts.bin").inputStream())
-        for (ad in listOf("region1.google-analytics.com", "www.googletagmanager.com", "a50.g2.akamai.net", "x.A50.g2.akamai.net."))
+        for (ad in listOf("ads.doubleclick.net", "cdn.taboola.com", "a.exoclick.com", "region1.google-analytics.com", "www.googletagmanager.com", "a50.g2.akamai.net", "x.A50.g2.akamai.net."))
             assertTrue(ad, AdFilter.blocks(ad))
         for (site in listOf("www.google.com", "accounts.google.com", "vimeo.com", "player.vimeo.com", "cdn.jsdelivr.net",
             "g2.akamai.net", "imasdk.googleapis.com", "video.twimg.com", "archive.org", "localhost", "127.0.0.1", ""))
