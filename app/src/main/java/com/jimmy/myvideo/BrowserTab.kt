@@ -633,7 +633,11 @@ class Browser(val activity: ComponentActivity) {
     fun clearData() {
         CookieManager.getInstance().removeAllCookies(null)
         android.webkit.WebStorage.getInstance().deleteAllData()
-        tabs.firstNotNullOfOrNull { it.webView }?.clearCache(true)
+        // The cache belongs to all pages, but only a WebView can clear it.
+        val open = tabs.firstNotNullOfOrNull { it.webView }
+        val view = open ?: WebView(activity)
+        view.clearCache(true)
+        if (open == null) view.destroy()
         BrowserStore.clearHistory(activity)
     }
 

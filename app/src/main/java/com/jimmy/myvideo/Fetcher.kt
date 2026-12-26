@@ -26,7 +26,7 @@ class Fetcher(
     private val dir: File,
     private val item: DownloadRecord,
     private val client: OkHttpClient,
-    private val readText: (String) -> Http.Page,
+    private val readText: suspend (String) -> Http.Page,
     /** 0..1 done, bytes so far. */
     private val onProgress: (Double, Long) -> Unit
 ) {
@@ -87,7 +87,7 @@ class Fetcher(
 
         var bytes = jobs.map { it.file }.distinct().sumOf { it.length() }
         var reported = 0L
-        val ahead = ArrayDeque<Pair<File, Deferred<Unit>>>()
+        val ahead = ArrayDeque<Pair<File, Deferred<Result<Unit>>>>()
         var next = done
         fun save() = stateFile.writeText(JSONObject().put("signature", signature).put("done", done)
             .put("length", if (done > 0) jobs[done - 1].file.length() else 0L).toString())
@@ -114,12 +114,13 @@ class Fetcher(
                 while (ahead.size < PARALLEL && next < jobs.size && !jobs[next].single) {
                     val piece = file("piece" + next % (PARALLEL + 1))
                     val segment = jobs[next].segment
-                    ahead += piece to async(Dispatchers.IO) { downloadPiece(segment, piece) }
+                    // A failure is handled when its turn comes; thrown here it would end all the others.
+                    ahead += piece to async(Dispatchers.IO) { runCatching { downloadPiece(segment, piece) } }
                     next++
                 }
                 val (piece, work) = ahead.removeFirst()
                 try {
-                    work.await()
+                    work.await().getOrThrow()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -182,7 +183,7 @@ class Fetcher(
                 val request = Http.request(segment.url, item.referer, item.origin, item.userAgent)
                 if (segment.length >= 0)
                     request.header("Range", "bytes=" + segment.offset + "-" + (segment.offset + segment.length - 1))
-                client.newCall(request.build()).execute().use { response ->
+                Http.load(client, request.build()) { response ->
                     if (!response.isSuccessful) throw HttpStatusException(response.code)
                     val body = response.body ?: throw IOException("空白片段")
                     val input = body.byteStream()
@@ -233,14 +234,14 @@ class Fetcher(
                     .header("Range", "bytes=$have-")
                     // Compressed replies have no usable length or positions.
                     .header("Accept-Encoding", "identity").build()
-                val finished = client.newCall(request).execute().use { response ->
+                val finished = Http.load(client, request) { response ->
                     if (response.code == 416) {
                         val total = response.header("Content-Range")?.substringAfter("*/", "")?.toLongOrNull()
-                        if (have > 0 && (total == have || (open && total == null))) return@use true
+                        if (have > 0 && (total == have || (open && total == null))) return@load true
                         if (restarted) throw HttpStatusException(416)
                         restarted = true
                         target.delete()
-                        return@use false
+                        return@load false
                     }
                     if (!response.isSuccessful) throw HttpStatusException(response.code)
                     val mime = response.header("Content-Type").orEmpty()

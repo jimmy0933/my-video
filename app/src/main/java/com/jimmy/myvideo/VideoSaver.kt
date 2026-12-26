@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import java.io.File
@@ -78,6 +79,20 @@ object VideoSaver {
             throw e
         }
     }
+
+    /** Where the storage of a picked folder ("1234-ABCD:Movies") is; null = the phone's own. */
+    fun volume(documentId: String): String? = documentId.substringBefore(':')
+        .takeIf { it != "primary" && it != "home" }?.let { "/storage/$it" }
+
+    /** Free bytes where [folder] is; null when that cannot be told. */
+    fun freeSpace(context: Context, folder: String): Long? = runCatching {
+        val path = if (folder.isBlank()) null else {
+            val tree = Uri.parse(folder)
+            if (tree.authority != "com.android.externalstorage.documents") return null
+            volume(DocumentsContract.getTreeDocumentId(tree))
+        }
+        StatFs(path ?: context.filesDir.absolutePath).availableBytes
+    }.getOrNull()
 
     /** True only when the file was really deleted, not while the card it is on is just taken out. */
     fun isGone(context: Context, uri: Uri): Boolean {

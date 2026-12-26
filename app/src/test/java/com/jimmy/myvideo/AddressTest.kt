@@ -23,6 +23,21 @@ class AddressTest {
     @Test fun sharedLinkIsFound() =
         assertEquals("https://a.com/v?x=1", BrowserAddress.firstLink("看這個 https://a.com/v?x=1 很好看"))
 
+    @Test fun sharedLinkEndsAtChinesePunctuation() {
+        assertEquals("https://a.com/v/1", BrowserAddress.firstLink("好看 https://a.com/v/1，快來看"))
+        assertEquals("https://a.com/v/1", BrowserAddress.firstLink("（https://a.com/v/1）"))
+        assertEquals("https://a.com/wiki/貓", BrowserAddress.firstLink("https://a.com/wiki/貓。"))
+    }
+
+    @Test fun cookiesThatCannotBeSentAreLeftOut() =
+        assertEquals(listOf("a=1", "b=x=y"), Http.cookies("a=1; name=中文; b=x=y; 名=1; broken", "a.com").map { it.name + "=" + it.value })
+
+    @Test fun storageOfPickedFolder() {
+        assertNull(VideoSaver.volume("primary:Movies"))
+        assertNull(VideoSaver.volume("home:"))
+        assertEquals("/storage/1234-ABCD", VideoSaver.volume("1234-ABCD:Movies/a"))
+    }
+
     @Test fun mediaKinds() {
         assertEquals("hls", MediaUrl.kind("https://a.com/x/master.m3u8?token=1"))
         assertEquals("dash", MediaUrl.kind("https://a.com/x/manifest.mpd"))

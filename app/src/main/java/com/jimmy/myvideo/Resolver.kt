@@ -122,7 +122,7 @@ object Resolver {
         )
     }
 
-    private fun inspect(
+    private suspend fun inspect(
         source: MediaSource, title: String, children: MutableSet<String>
     ): List<StreamChoice> {
         val request = Http.request(source.url, source.referer, source.origin, source.userAgent)
@@ -168,7 +168,7 @@ object Resolver {
     private fun estimate(seconds: Double, bitsPerSecond: Long) =
         if (seconds > 0 && bitsPerSecond > 0) (seconds * bitsPerSecond / 8).toLong() else 0L
 
-    private fun hls(
+    private suspend fun hls(
         text: String, url: String, template: StreamChoice, children: MutableSet<String>
     ): List<StreamChoice> {
         if (!Hls.isPlaylist(text)) throw IOException("播放清單格式錯誤")

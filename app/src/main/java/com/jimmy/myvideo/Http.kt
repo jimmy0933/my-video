@@ -1,6 +1,12 @@
 package com.jimmy.myvideo
 
 import android.webkit.CookieManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -10,6 +16,7 @@ import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class HttpStatusException(val code: Int) : IOException(
     when (code) {
@@ -36,17 +43,19 @@ object Http {
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
             val raw = runCatching { CookieManager.getInstance().getCookie(url.toString()) }.getOrNull()
                 ?: return emptyList()
-            return raw.split(';').mapNotNull { pair ->
-                val name = pair.substringBefore('=').trim()
-                if (name.isEmpty() || !pair.contains('=')) return@mapNotNull null
-                runCatching {
-                    Cookie.Builder().name(name).value(pair.substringAfter('=').trim())
-                        .hostOnlyDomain(url.host).build()
-                }.getOrNull()
-            }
+            return cookies(raw, url.host)
         }
 
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {}
+    }
+
+    /** Cookies OkHttp cannot send (Chinese text, for example) are left out: one would stop the whole request. */
+    fun cookies(raw: String, host: String): List<Cookie> = raw.split(';').mapNotNull { pair ->
+        val name = pair.substringBefore('=').trim()
+        if (name.isEmpty() || !pair.contains('=') || pair.trim().any { it !in ' '..'~' }) return@mapNotNull null
+        runCatching {
+            Cookie.Builder().name(name).value(pair.substringAfter('=').trim()).hostOnlyDomain(host).build()
+        }.getOrNull()
     }
 
     val client: OkHttpClient = OkHttpClient.Builder()
@@ -87,8 +96,27 @@ object Http {
         return output.toString("UTF-8")
     }
 
-    fun text(url: String, referer: String, origin: String, userAgent: String): Page =
-        client.newCall(request(url, referer, origin, userAgent).build()).execute().use {
+    /** Like execute().use, but a cancelled coroutine ends the request at once instead of at its timeout. */
+    suspend fun <T> load(client: OkHttpClient, request: Request, use: suspend (Response) -> T): T = coroutineScope {
+        val call = client.newCall(request)
+        val finished = AtomicBoolean()
+        val watch = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { if (!finished.get()) call.cancel() }
+        }
+        try {
+            call.execute().use { use(it) }
+        } catch (e: IOException) {
+            // Ended by the cancellation above: that is no connection problem.
+            ensureActive()
+            throw e
+        } finally {
+            finished.set(true)
+            watch.cancel()
+        }
+    }
+
+    suspend fun text(url: String, referer: String, origin: String, userAgent: String): Page =
+        load(client, request(url, referer, origin, userAgent).build()) {
             if (!it.isSuccessful) throw HttpStatusException(it.code)
             Page(it.request.url.toString(), readText(it))
         }

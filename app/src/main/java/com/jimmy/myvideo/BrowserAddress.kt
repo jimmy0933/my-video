@@ -27,9 +27,9 @@ object BrowserAddress {
         return if (looksLikeHost) "https://$text" else googleSearch(text)
     }
 
-    /** First link inside shared text ("Title https://..."), else null. */
+    /** First link inside shared text ("Title https://..."), else null. Chinese punctuation ends it. */
     fun firstLink(text: String): String? =
-        Regex("(?i)https?://[^\\s\"'<>]+").find(text)?.value?.takeIf(::isWebUrl)
+        Regex("(?i)https?://[^\\s\"'<>\u3000，。！？；：、…（）「」『』【】《》〈〉“”‘’]+").find(text)?.value?.takeIf(::isWebUrl)
 
     fun host(url: String): String =
         runCatching { URI(url).host }.getOrNull()?.removePrefix("www.")

@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
-import android.os.StatFs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -234,7 +233,7 @@ class DownloadService : Service() {
         MediaCheck.missing(this, file).takeIf { it.isNotEmpty() }?.let {
             note = listOf(note, "這支手機不支援 $it，可能無法播放，請改選其他畫質").filter(String::isNotEmpty).joinToString("；")
         }
-        requireSpace(result.length())
+        requireSpace(result.length(), item.folder)
         status("儲存到手機", 96, result.length())
         val size = result.length()
         val uri = VideoSaver.save(this, item, result, extension, checkActive) {
@@ -268,7 +267,7 @@ class DownloadService : Service() {
             else Converter.convert(this, listOf(old), emptyList(), target, true) { status("轉檔中", (it * 95).toInt(), null) }
             Remuxer(checkActive) {}.verify(target)
             val size = target.length()
-            requireSpace(size)
+            requireSpace(size, item.folder)
             val uri = VideoSaver.save(this, item, target, "mp4", checkActive) { status("儲存到手機", 95 + (it * 4).toInt(), null) }
             if (DownloadStore.get(item.id) == null) return VideoSaver.delete(this, uri)
             DownloadStore.patch(this, item.id) {
@@ -282,10 +281,11 @@ class DownloadService : Service() {
         }
     }
 
-    private fun requireSpace(need: Long) {
-        val free = StatFs(filesDir.absolutePath).availableBytes
+    /** [folder]: where the file goes; "" = the phone's own storage, which also holds the temporary files. */
+    private fun requireSpace(need: Long, folder: String = "") {
+        val free = VideoSaver.freeSpace(this, folder) ?: return
         if (free < need + 32L * 1024L * 1024L) throw IOException(
-            "手機儲存空間不足：還需要約 " + Sizes.label(need) + "，目前剩 " + Sizes.label(free))
+            (if (folder.isBlank()) "手機" else "下載位置的") + "儲存空間不足：還需要約 " + Sizes.label(need) + "，目前剩 " + Sizes.label(free))
     }
 
     private fun openApp(): PendingIntent = PendingIntent.getActivity(

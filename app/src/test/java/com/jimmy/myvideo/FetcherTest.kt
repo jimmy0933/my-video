@@ -1,12 +1,17 @@
 package com.jimmy.myvideo
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.*
@@ -57,6 +62,7 @@ class FetcherTest {
                 val to = minOf(movie.size, from + 300_000)
                 reply(206, movie.copyOfRange(from, to)).setHeader("Content-Range", "bytes $from-${maxOf(from, to - 1)}/*")
             }
+            path.startsWith("/stuck") -> MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
             path == "/norange.mp4" -> reply(200, movie)
             path == "/list.m3u8" -> reply(200, ("#EXTM3U\n" + (0 until 12).joinToString("") {
                 (if (it == 8) "#EXT-X-DISCONTINUITY\n" else "") + "#EXTINF:2,\np$it.ts\n" } + "#EXT-X-ENDLIST").toByteArray())
@@ -132,7 +138,7 @@ class FetcherTest {
     @Test fun streamContinuesAfterFailure() {
         broken = true
         val e = assertThrows(IOException::class.java) { fetch("hls", "/list.m3u8") }
-        assertTrue(e.message!!.contains("404"))
+        assertTrue(e.message, e.message!!.startsWith("第 6/12 段") && e.message!!.contains("404"))
         broken = false
         hits.clear()
         val done = fetch("hls", "/list.m3u8")
@@ -146,5 +152,21 @@ class FetcherTest {
         }
         val done = fetch("hls", "/list.m3u8")
         assertArrayEquals((0 until 12).map(::piece).reduce { a, b -> a + b }, done.video[0].readBytes() + done.video[1].readBytes())
+    }
+
+    @Test fun pauseDoesNotWaitForAStuckServer() = runBlocking {
+        for ((kind, path) in listOf("file" to "/stuck.mp4", "hls" to "/stuck.m3u8", "hls" to "/stuck-pieces")) {
+            val item = DownloadRecord(7, "t", "", kind, base + path, referer = "https://site.test/watch")
+            val job = launch(Dispatchers.IO) {
+                Fetcher(folder.root, item, OkHttpClient(), {
+                    if (path == "/stuck-pieces") Http.Page(it, "#EXTM3U\n#EXTINF:2,\nstuck0.ts\n#EXT-X-ENDLIST")
+                    else Http.text(it, item.referer, "", "")
+                }, { _, _ -> }).fetch()
+            }
+            delay(500)
+            val from = System.nanoTime()
+            job.cancelAndJoin()
+            assertTrue(path, System.nanoTime() - from < 2_000_000_000L)
+        }
     }
 }
