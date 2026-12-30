@@ -27,4 +27,10 @@ class PageScriptTest {
                 (minOf(edge, 1080f) - maxOf(video.left * scale, 0f)).roundToInt()
         }
     }
+
+    @Test fun endlessListIsCut() {
+        val list = org.json.JSONArray()
+        repeat(5_000) { list.put(org.json.JSONObject().put("id", "$it")) }
+        assertEquals(12, PageScript.decodeVideos(org.json.JSONObject().put("width", 400).put("list", list)).videos.size)
+    }
 }

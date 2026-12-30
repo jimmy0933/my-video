@@ -294,12 +294,15 @@ object PageScript {
     /** Far beyond any screen, and small enough to calculate with. */
     private const val FAR = 1_000_000.0
 
+    /** As many as the script itself reports; each one gets a button. */
+    private const val MAX_VIDEOS = 12
+
     /** Any page or frame can send this, so impossible numbers must not get to the screen. */
     fun decodeVideos(json: JSONObject): PageVideos {
         val list = json.optJSONArray("list")
         return PageVideos(
             json.optDouble("width", 0.0).takeIf { it in 1.0..FAR }?.toFloat() ?: 0f,
-            (0 until (list?.length() ?: 0)).mapNotNull { i ->
+            (0 until minOf(list?.length() ?: 0, MAX_VIDEOS)).mapNotNull { i ->
                 val v = list!!.optJSONObject(i) ?: return@mapNotNull null
                 fun number(name: String) = v.optDouble(name, 0.0).takeIf { it.isFinite() } ?: 0.0
                 fun place(name: String) = number(name).coerceIn(-FAR, FAR).toFloat()

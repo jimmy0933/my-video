@@ -248,7 +248,7 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
                                 style = MaterialTheme.typography.bodySmall)
                             Spacer(Modifier.height(8.dp))
                             choice("另開新頁") { browser.openLink(pressed, true) }
-                            choice("在背景開新頁") { browser.openLink(pressed, false); message("已在背景開新頁") }
+                            choice("在背景開新頁") { message("已在背景開新頁"); browser.openLink(pressed, false) }
                             choice("複製連結") {
                                 context.getSystemService(android.content.ClipboardManager::class.java)
                                     .setPrimaryClip(android.content.ClipData.newPlainText("連結", pressed.url))

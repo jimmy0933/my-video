@@ -33,6 +33,8 @@ class FetcherTest {
     private val movie = Random(1).nextBytes(900_000)
     private fun piece(i: Int) = Random(i).nextBytes(10_000 + i)
     @Volatile private var broken = false
+    /** Every answer has another ETag. */
+    @Volatile private var nervous = false
 
     private fun reply(code: Int, data: ByteArray = ByteArray(0), type: String = "video/mp4") =
         MockResponse().setResponseCode(code).setHeader("Content-Type", type).setBody(Buffer().write(data))
@@ -62,6 +64,13 @@ class FetcherTest {
                 val to = minOf(movie.size, from + 300_000)
                 reply(206, movie.copyOfRange(from, to)).setHeader("Content-Range", "bytes $from-${maxOf(from, to - 1)}/*")
             }
+            path == "/versions.mp4" -> {
+                val to = minOf(movie.size, from + 300_000)
+                reply(206, movie.copyOfRange(from, to)).setHeader("Content-Range", "bytes $from-${to - 1}/${movie.size}")
+                    .setHeader("ETag", if (nervous) "\"${hits.size}\"" else "\"new\"")
+            }
+            path == "/web.m3u8" -> reply(200, "#EXTM3U\n#EXTINF:2,\np0.ts\n#EXTINF:2,\nweb.ts\n#EXT-X-ENDLIST".toByteArray())
+            path == "/web.ts" -> reply(200, "\n<!DOCTYPE HTML><p>expired".toByteArray(), "video/mp2t")
             path.startsWith("/stuck") -> MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
             path == "/norange.mp4" -> reply(200, movie)
             path == "/list.m3u8" -> reply(200, ("#EXTM3U\n" + (0 until 12).joinToString("") {
@@ -115,6 +124,27 @@ class FetcherTest {
         File(folder.root, "7.v0").writeBytes(movie.copyOf(650_000))
         assertArrayEquals(movie, fetch("file", "/movie.mp4").video.single().readBytes())
         assertEquals(listOf("/movie.mp4 bytes=650000-"), hits.toList())
+    }
+
+    @Test fun changedFileStartsAgain() {
+        for ((version, starts) in listOf("900000\n\n\"old\"" to 0, "800000\n\n\"new\"" to 0, "900000\n\n\"new\"" to 650_000)) {
+            hits.clear()
+            Fetcher.deleteAll(folder.root, 7)
+            File(folder.root, "7.v0").writeBytes(if (starts > 0) movie.copyOf(650_000) else ByteArray(650_000))
+            File(folder.root, "7.v0.version").writeText(version)
+            assertArrayEquals(version, movie, fetch("file", "/versions.mp4").video.single().readBytes())
+            assertEquals(version, starts == 0, hits.any { it.endsWith("bytes=0-") })
+        }
+    }
+
+    @Test fun alwaysChangingMarksDoNotStopADownload() {
+        nervous = true
+        assertArrayEquals(movie, fetch("file", "/versions.mp4").video.single().readBytes())
+    }
+
+    @Test fun webPageIsNotAPiece() {
+        val e = assertThrows(IOException::class.java) { fetch("hls", "/web.m3u8") }
+        assertTrue(e.message, e.message!!.startsWith("第 2/2 段") && e.message!!.contains("網頁"))
     }
 
     @Test fun fileWithoutRangeSupportStartsAgain() {

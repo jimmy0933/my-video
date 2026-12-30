@@ -53,7 +53,8 @@ class BrowserTab(
     var sourceCount by mutableIntStateOf(0)
     var webView by mutableStateOf<WebView?>(null)
         private set
-    var lastShown = 0L
+    /** Starts with the moment it was opened, so that a new tab nobody has looked at yet is not the oldest. */
+    var lastShown = System.currentTimeMillis()
 
     private val sources = ConcurrentHashMap<String, MediaSource>()
     private val activity get() = browser.activity
@@ -488,6 +489,7 @@ class Browser(val activity: ComponentActivity) {
             val oldest = tabs.filter { it != active }.minByOrNull { it.lastShown } ?: break
             tabs.remove(oldest)
             oldest.release()
+            message("最多 $MAX_TABS 個分頁，已關閉最久沒看的「" + oldest.title.take(30) + "」")
         }
         tabs.add(tabs.indexOf(active) + 1, tab)
         if (show) select(tab) else saveTabs()

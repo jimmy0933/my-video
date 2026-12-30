@@ -205,6 +205,7 @@ class Fetcher(
                     }
                     if (segment.length >= 0 && left > 0) throw IOException("片段不完整")
                     if (target.length() == 0L) throw IOException("空白片段")
+                    if (isWebPage(target)) throw IOException("網站回傳網頁而不是影片，連結可能已過期；請回到網頁重新播放再試")
                 }
                 return
             } catch (e: IOException) {
@@ -216,9 +217,36 @@ class Fetcher(
         throw failure ?: IOException("無法下載")
     }
 
+    /** Told by its content: some sites label real pieces as text or pictures. */
+    private fun isWebPage(piece: File): Boolean {
+        val head = ByteArray(256)
+        val n = piece.inputStream().use { it.read(head) }
+        val text = String(head, 0, n.coerceAtLeast(0), Charsets.ISO_8859_1).removePrefix("\u00EF\u00BB\u00BF").trimStart()
+        return text.startsWith("<!doctype html", true) || text.startsWith("<html", true)
+    }
+
+    /** What tells one version of a file on the server from another. */
+    private data class Version(val total: Long, val modified: String, val etag: String) {
+        fun sameMarks(other: Version) = when {
+            // Servers that share the work often give the same file different ETags, so the date goes first.
+            modified.isNotEmpty() && other.modified.isNotEmpty() -> modified == other.modified
+            etag.isNotEmpty() && other.etag.isNotEmpty() -> etag == other.etag
+            else -> true
+        }
+        fun sameLength(other: Version) = total <= 0 || other.total <= 0 || total == other.total
+        fun save(file: File) = file.writeText(listOf(total.toString(), modified, etag).joinToString("\n"))
+
+        companion object {
+            fun read(file: File): Version? = runCatching { file.readText().split('\n') }.getOrNull()
+                ?.takeIf { it.size == 3 }?.let { Version(it[0].toLongOrNull() ?: -1L, it[1], it[2]) }
+        }
+    }
+
     /** One complete file, continued with Range; survives servers that only send chunks. */
     private suspend fun downloadFile(url: String, target: File, report: (Long, Long) -> Unit) {
         val complete = File(target.path + ".ok")
+        val versionFile = File(target.path + ".version")
+        var replaced = false
         if (complete.isFile && target.isFile) return
         var drops = 0
         var restarted = false
@@ -258,6 +286,18 @@ class Fetcher(
                     } else {
                         have = 0L
                         total = body.contentLength()
+                    }
+                    val version = Version(total, response.header("Last-Modified").orEmpty(), response.header("ETag").orEmpty())
+                    if (have == 0L) version.save(versionFile)
+                    else Version.read(versionFile)?.let { old ->
+                        // Another file than the one begun with: its end does not fit the beginning on the phone.
+                        // Marks that keep changing mean nothing, a changing length does.
+                        if (!old.sameLength(version) || (!replaced && !old.sameMarks(version))) {
+                            if (replaced) throw FatalException("伺服器上的影片一直改變，無法下載")
+                            replaced = true
+                            target.delete()
+                            return@load false
+                        }
                     }
                     FileOutputStream(target, response.code == 206).use { output ->
                         val input = body.byteStream()

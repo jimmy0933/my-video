@@ -196,12 +196,14 @@ object Resolver {
         var problem: Exception? = null
         for (variant in variants.take(3)) {
             try {
-                val page = Http.text(variant.url, template.referer, template.origin, template.userAgent)
+                val page = Http.text(variant.url, template.referer, template.origin, template.userAgent, Http.probeClient)
                 first = page.text
                 children += page.url
                 break
             } catch (e: IOException) {
                 problem = e
+                // This server does not answer; the other qualities are there too.
+                if (e is java.io.InterruptedIOException) break
             }
         }
         if (first.isEmpty()) throw problem ?: IOException("播放清單無法讀取")

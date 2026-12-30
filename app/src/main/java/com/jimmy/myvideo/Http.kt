@@ -115,7 +115,7 @@ object Http {
         }
     }
 
-    suspend fun text(url: String, referer: String, origin: String, userAgent: String): Page =
+    suspend fun text(url: String, referer: String, origin: String, userAgent: String, client: OkHttpClient = this.client): Page =
         load(client, request(url, referer, origin, userAgent).build()) {
             if (!it.isSuccessful) throw HttpStatusException(it.code)
             Page(it.request.url.toString(), readText(it))
