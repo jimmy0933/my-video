@@ -70,6 +70,10 @@ object Settings {
     fun barClear(context: Context) = prefs(context).getFloat("barclear", 0f).coerceIn(BAR_CLEAR)
     fun setBarClear(context: Context, value: Float) = prefs(context).edit().putFloat("barclear", value.coerceIn(BAR_CLEAR)).apply()
 
+    /** The player stays silent, also for the next video, until the sound is turned on again. */
+    fun muted(context: Context) = prefs(context).getBoolean("muted", false)
+    fun setMuted(context: Context, on: Boolean) = prefs(context).edit().putBoolean("muted", on).apply()
+
     /** The download played last; the list points it out. */
     fun lastPlayed(context: Context) = prefs(context).getLong("lastplayed", 0L)
     fun setLastPlayed(context: Context, id: Long) = prefs(context).edit().putLong("lastplayed", id).apply()

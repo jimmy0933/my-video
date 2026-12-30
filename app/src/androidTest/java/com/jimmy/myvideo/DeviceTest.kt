@@ -768,6 +768,44 @@ class DeviceTest {
         }
     }
 
+    /** Muting silences the video at once and stays for the next one, until it is taken back. */
+    @Test fun muteStaysForTheNextVideo() {
+        val before = Settings.muted(context)
+        try {
+            Settings.setMuted(context, false)
+            assertEquals(State.DONE, fetch("file", "/movie_180p.mp4").state)
+            assertEquals(State.DONE, fetch("hls", "/long/video.m3u8", 240).state)
+            withNewestInPlayer { scenario ->
+                var volume = -1f
+                var video = ""
+                var size = 0 to 0
+                fun look() = scenario.onActivity {
+                    volume = currentPlayer!!.volume
+                    video = currentPlayer!!.currentMediaItem!!.localConfiguration!!.uri.toString()
+                    size = it.window.decorView.width to it.window.decorView.height
+                }
+                waitFor("播放器", 20) { currentPlayer }
+                look()
+                assertEquals(1f, volume)
+                val first = video
+                press("靜音")
+                waitFor("靜音") { look(); (volume == 0f).takeIf { it } }
+                screenshot("muted")
+                val (w, h) = size
+                InstrumentationRegistry.getInstrumentation().uiAutomation
+                    .executeShellCommand("input swipe ${w / 2} ${h * 3 / 5} ${w / 2} ${h * 3 / 10} 300").close()
+                waitFor("下一部", 20) { look(); (video != first).takeIf { it } }
+                assertEquals(0f, volume)
+                assertTrue(Settings.muted(context))
+                press("取消靜音")
+                waitFor("取消靜音") { look(); (volume == 1f).takeIf { it } }
+                assertTrue(!Settings.muted(context))
+            }
+        } finally {
+            Settings.setMuted(context, before)
+        }
+    }
+
     /** The timeline settings take effect in the player. */
     @Test fun timelineSettings() {
         val before = Settings.barThickness(context) to Settings.barOffset(context)

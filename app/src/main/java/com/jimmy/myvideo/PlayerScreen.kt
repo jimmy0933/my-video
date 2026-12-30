@@ -80,6 +80,13 @@ object PlayerMath {
     }
 }
 
+/** Without sound there is no reason to interrupt what another app is playing. */
+@OptIn(UnstableApi::class)
+private fun ExoPlayer.mute(on: Boolean) {
+    volume = if (on) 0f else 1f
+    setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), !on)
+}
+
 /** The player on the screen, for the device tests. */
 @Volatile internal var currentPlayer: Player? = null
 @Volatile internal var currentZoom = 1f
@@ -107,11 +114,11 @@ fun PlayerScreen(
     val activity = context as ComponentActivity
     val scope = rememberCoroutineScope()
     var problem by remember(item.uri) { mutableStateOf("") }
+    var muted by remember { mutableStateOf(Settings.muted(context)) }
     val player = remember(item.uri) {
         // When the phone's hardware decoder gives up, its software one takes over.
         ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
-            .setHandleAudioBecomingNoisy(true).build()
+            .setHandleAudioBecomingNoisy(true).build().apply { mute(muted) }
     }
     fun savePosition() {
         if (player.playbackState == Player.STATE_IDLE) return
@@ -328,6 +335,12 @@ fun PlayerScreen(
             IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White) }
             Text(item.title, Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium)
+            IconButton({
+                muted = !muted
+                Settings.setMuted(context, muted)
+                player.mute(muted)
+                show()
+            }) { Icon(if (muted) AppIcons.Muted else AppIcons.Sound, if (muted) "取消靜音" else "靜音", tint = Color.White) }
             Box {
                 IconButton({ show(); menu = true }) { Icon(Icons.Default.MoreVert, "更多", tint = Color.White) }
                 DropdownMenu(menu, { menu = false }) {
