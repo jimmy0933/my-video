@@ -92,6 +92,15 @@ class BrowserTab(
 
     fun comeBackTo(bookmark: Bookmark) { returnTo = if (bookmark.top > 0) bookmark.url to bookmark.top else null }
 
+    private fun goBackToPlace(view: WebView, address: String) {
+        val (page, top) = returnTo ?: return
+        // Sites may send phones to another host, but a different path is a different page.
+        fun path(a: String) = android.net.Uri.parse(a).path.orEmpty().trimEnd('/')
+        if (path(page) != path(address)) return
+        returnTo = null
+        view.evaluateJavascript(PageScript.returnTo(top), null)
+    }
+
     /** This page as a bookmark, with the place it is scrolled to. */
     fun asBookmark(done: (Bookmark) -> Unit) {
         val page = Bookmark(url, title, at = System.currentTimeMillis())
@@ -100,7 +109,10 @@ class BrowserTab(
             val json = runCatching { JSONObject(JSONArray("[$raw]").getString(0)) }.getOrDefault(JSONObject())
             val top = json.optInt("top").coerceAtLeast(0)
             val all = json.optInt("all")
-            done(page.copy(top = top, percent = if (all > 0) (top * 100L / all).toInt().coerceIn(0, 100) else 0))
+            // Address and title from the page itself: while it changes, those of the tab may belong to two pages.
+            val address = json.optString("url").takeIf(BrowserAddress::isWebUrl) ?: return@evaluateJavascript done(page)
+            done(page.copy(url = address, title = json.optString("title").trim().ifBlank { BrowserAddress.displayName(address) },
+                top = top, percent = if (all > 0) (top * 100L / all).toInt().coerceIn(0, 100) else 0))
         }
     }
 
@@ -391,17 +403,16 @@ class BrowserTab(
                 browser.saveTabs()
             }
 
+            // Long before everything is loaded: the user may begin to read, and to scroll, right away.
+            override fun onPageCommitVisible(v: WebView, address: String) = goBackToPlace(v, address)
+
             override fun onPageFinished(v: WebView, address: String) {
                 if (!everyFrame) scripts(v)
                 canBack = v.canGoBack()
                 canForward = v.canGoForward()
                 v.title?.takeIf { it.isNotBlank() }?.let { title = it }
-                returnTo?.let { (page, top) ->
-                    returnTo = null
-                    // Sites may send phones to another host, but a different path is a different page.
-                    fun path(a: String) = android.net.Uri.parse(a).path.orEmpty().trimEnd('/')
-                    if (path(page) == path(address)) v.evaluateJavascript(PageScript.returnTo(top), null)
-                }
+                goBackToPlace(v, address)
+                returnTo = null
                 if (!waiting && webView === v && BrowserAddress.isWebUrl(address)) BrowserStore.visit(activity, address, title)
                 browser.saveTabs()
             }

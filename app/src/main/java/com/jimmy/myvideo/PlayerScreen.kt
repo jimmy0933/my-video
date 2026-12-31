@@ -99,9 +99,14 @@ private fun ExoPlayer.mute(on: Boolean) {
 @Volatile internal var currentPlayer: Player? = null
 @Volatile internal var currentZoom = 1f
 
-private object Positions {
+/** Where each video was left. */
+internal object Positions {
     private fun prefs(context: Context) = context.getSharedPreferences("positions", Context.MODE_PRIVATE)
     fun get(context: Context, id: Long) = prefs(context).getLong(id.toString(), 0L)
+    /** Only those of videos in the list are of any use. */
+    fun keepOnly(context: Context, ids: Set<Long>) = prefs(context).edit().apply {
+        prefs(context).all.keys.filter { it.toLongOrNull() !in ids }.forEach { remove(it) }
+    }.apply()
     fun set(context: Context, id: Long, position: Long) = prefs(context).edit().apply {
         if (position <= 0L) remove(id.toString()) else putLong(id.toString(), position)
     }.apply()

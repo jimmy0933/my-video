@@ -49,7 +49,8 @@ class FetcherTest {
         hits += path + " " + (range ?: "")
         val from = range?.removePrefix("bytes=")?.substringBefore('-')?.toInt() ?: 0
         return when {
-            tries.merge(path, 1, Int::plus)!! <= (if (path == "/list.m3u8") minOf(dropped, dropped / 2 + 1) else dropped) -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+            tries.merge(path, 1, Int::plus)!! <= (if (path == "/list.m3u8") minOf(dropped, dropped / 2 + 1) else dropped) ->
+                refusal?.clone() ?: MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
             x.getHeader("Referer") != "https://site.test/watch" -> reply(403)
             path == "/html.mp4" -> reply(200, "<html>".toByteArray(), "text/html")
             path == "/movie.mp4" -> if (from >= movie.size)
@@ -160,6 +161,46 @@ class FetcherTest {
     @Test fun shortOutageIsSurvived() {
         val done = fetchWhileDropping("/list.m3u8", "hls", 5) { false }
         assertArrayEquals((0 until 12).map(::piece).reduce { a, b -> a + b }, done.video[0].readBytes() + done.video[1].readBytes())
+    }
+
+    /** So many requests for every address are answered with this. */
+    @Volatile private var refusal: MockResponse? = null
+
+    @Test fun busyServerIsAskedAgain() {
+        for ((code, times) in listOf(429 to 5, 503 to 5, 500 to 2)) {
+            Fetcher.deleteAll(folder.root, 7)
+            refusal = reply(code)
+            assertEquals("$code", 2, fetchWhileDropping("/list.m3u8", "hls", times) { false }.video.size)
+        }
+        // The server says how long to wait.
+        Fetcher.deleteAll(folder.root, 7)
+        refusal = reply(429).setHeader("Retry-After", "1")
+        val start = System.nanoTime()
+        fetchWhileDropping("/list.m3u8", "hls", 1) { false }
+        assertTrue(System.nanoTime() - start > 1_900_000_000L)
+    }
+
+    @Test fun refusedPlaylistIsNotAskedForAgain() {
+        for (code in listOf(403, 404)) {
+            refusal = reply(code)
+            hits.clear()
+            assertThrows(IOException::class.java) { fetchWhileDropping("/list.m3u8", "hls", 9) { false } }
+            assertEquals(1, hits.size)
+        }
+    }
+
+    @Test fun playlistIsAskedForAgainAfterATimeout() {
+        var asked = 0
+        val item = DownloadRecord(7, "t", "", "hls", "$base/list.m3u8", referer = "https://site.test/watch")
+        fun fetch(fails: Int) = runBlocking {
+            asked = 0
+            Fetcher(folder.root, item, OkHttpClient(), {
+                if (asked++ < fails) throw java.net.SocketTimeoutException("timeout") else Http.text(it, item.referer, "", "")
+            }, { _, _ -> }, { false }, 1L).fetch()
+        }
+        assertEquals(2, fetch(3).video.size)
+        assertThrows(IOException::class.java) { fetch(99) }
+        assertEquals(4, asked)
     }
 
     @Test fun waitsWhileThePhoneHasNoNetwork() {

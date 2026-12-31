@@ -35,6 +35,7 @@ class DeviceTest {
                     val path = request.path!!.substringBefore('?')
                     if (path == "/go") return MockResponse().setResponseCode(302)
                         .setHeader("Location", java.net.URLDecoder.decode(request.path!!.substringAfter('?'), "UTF-8"))
+                    if (path == "/slow.png") return MockResponse().setResponseCode(404).setHeadersDelay(15, java.util.concurrent.TimeUnit.SECONDS)
                     val data = runCatching { assets.open("site$path").readBytes() }.getOrNull()
                         ?: return MockResponse().setResponseCode(404)
                     val reply = MockResponse().setHeader("Access-Control-Allow-Origin", "*").setHeader("Accept-Ranges", "bytes")
@@ -810,6 +811,75 @@ class DeviceTest {
             }
         } finally {
             BrowserStore.removeBookmark(context, address)
+        }
+    }
+
+    /** The place is there before the page is complete, and the user's own scrolling has the last word. */
+    @Test fun bookmarkDoesNotPullAgainstTheUser() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var browser: Browser
+            var size = 0 to 0
+            scenario.onActivity {
+                browser = it.browser
+                size = it.window.decorView.width to it.window.decorView.height
+                browser.open(Bookmark(url("/slow.html"), "t", 3000))
+            }
+            var result = ""
+            fun ask(script: String): String {
+                result = ""
+                scenario.onActivity { browser.active!!.webView!!.evaluateJavascript(script) { r -> result = r } }
+                return waitFor("網頁回答", 20) { result.takeIf { it.isNotEmpty() } }
+            }
+            fun place() = ask("Math.round(scrollY)").toIntOrNull() ?: -1
+            waitFor("回到位置", 30) { place().takeIf { kotlin.math.abs(it - 3000) < 4 } }
+            assertTrue("already complete", ask("document.readyState") != "\"complete\"")
+            val (w, h) = size
+            InstrumentationRegistry.getInstrumentation().uiAutomation
+                .executeShellCommand("input swipe ${w / 2} ${h * 7 / 10} ${w / 2} ${h * 4 / 10} 300").close()
+            Thread.sleep(3000)
+            val chosen = place()
+            assertTrue("$chosen", chosen > 3050)
+            waitFor("載入完成", 60) { ask("document.readyState").takeIf { it == "\"complete\"" } }
+            Thread.sleep(2000)
+            assertEquals(chosen.toDouble(), place().toDouble(), 3.0)
+        }
+    }
+
+    /** Between two pages the tab still has the title of the old one. */
+    @Test fun bookmarkHasTheTitleOfItsOwnPage() {
+        val address = url("/late-title.html")
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var browser: Browser
+                scenario.onActivity { browser = it.browser; browser.open(url("/tall.html")) }
+                val tab = browser.active!!
+                waitFor("第一頁", 60) { tab.title.takeIf { it == "很長的頁面" } }
+                scenario.onActivity { tab.load(address) }
+                fun saved() = BrowserStore.bookmarks(context).firstOrNull { it.url == address }
+                waitFor("書籤", 60) {
+                    scenario.onActivity { browser.bookmark(tab) }
+                    Thread.sleep(200)
+                    saved()
+                }
+                assertTrue(saved()!!.title, saved()!!.title != "很長的頁面")
+                waitFor("新標題", 60) {
+                    scenario.onActivity { browser.bookmark(tab) }
+                    Thread.sleep(200)
+                    saved()!!.title.takeIf { it == "晚到的標題" }
+                }
+            }
+        } finally {
+            for (path in listOf("/late-title.html", "/tall.html")) BrowserStore.removeBookmark(context, url(path))
+        }
+    }
+
+    @Test fun placeInADeletedVideoIsForgotten() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            val item = DownloadStore.add(context, StreamChoice("t", "l", "file", "https://a.test/x.mp4"), "")
+            Positions.set(context, item.id, 5_000L)
+            assertEquals(5_000L, Positions.get(context, item.id))
+            DownloadStore.remove(context, item.id)
+            assertEquals(0L, Positions.get(context, item.id))
         }
     }
 

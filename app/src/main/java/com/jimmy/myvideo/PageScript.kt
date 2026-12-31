@@ -288,21 +288,22 @@ object PageScript {
 })()
 """.trimIndent()
 
-    /** Where the page is scrolled to, and how far it could be. */
-    const val PLACE = "JSON.stringify({top:Math.round(scrollY),all:Math.round(document.documentElement.scrollHeight-innerHeight)})"
+    /** Which page this is, where it is scrolled to, and how far it could be. */
+    const val PLACE = "JSON.stringify({url:location.href,title:document.title,top:Math.round(scrollY),all:Math.round(document.documentElement.scrollHeight-innerHeight)})"
 
     /**
-     * Back to a bookmarked place. Pages get longer while they load, so it is tried for some
-     * seconds, but never against the user, who may have begun to scroll.
+     * Back to a bookmarked place, from the moment there is something to see. Pages get longer while
+     * they load, so it is tried until some seconds after that, but never against the user.
      */
     fun returnTo(top: Int) = """
 (function () {
-  var tries = 0, there = 0, stop = false;
+  var tries = 0, late = 0, there = 0, stop = false;
   ['touchstart', 'wheel', 'keydown'].forEach(function (n) {
     addEventListener(n, function () { stop = true; }, { capture: true, once: true, passive: true });
   });
   (function go() {
-    if (stop || there > 3 || tries++ > 40) return;
+    var loaded = document.readyState === 'complete';
+    if (stop || (loaded && (there > 3 || late++ > 40)) || tries++ > 240) return;
     if (Math.abs(scrollY - $top) < 3) there++;
     else { there = 0; scrollTo({ top: $top, behavior: 'instant' }); }
     setTimeout(go, 250);

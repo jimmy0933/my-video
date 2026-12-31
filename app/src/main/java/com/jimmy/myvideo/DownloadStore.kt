@@ -89,6 +89,7 @@ object DownloadStore {
         if (saved != null && json.length() == flow.value.size) {
             val left = Fetcher.leftovers(DownloadService.tempDir(context), flow.value.map { it.id }.toSet())
             if (left.isNotEmpty()) kotlin.concurrent.thread(name = "leftovers") { left.forEach { it.delete() } }
+            Positions.keepOnly(context, flow.value.map { it.id }.toSet())
         }
         DownloadHistory.init(context, flow.value.filter { it.state == State.DONE })
     }
@@ -125,6 +126,7 @@ object DownloadStore {
     @Synchronized
     fun remove(context: Context, id: Long) {
         flow.value = flow.value.filterNot { it.id == id }
+        Positions.set(context, id, 0L)
         persist(context)
     }
 }

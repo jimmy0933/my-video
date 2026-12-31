@@ -18,7 +18,9 @@ data class Bookmark(
     /** Distance from the top in CSS pixels; [percent] is the same for the user. */
     val top: Int = 0, val percent: Int = 0,
     /** When it was saved; 0 for those of versions that did not keep it. */
-    val at: Long = 0L
+    val at: Long = 0L,
+    /** The user chose the title; it then stays when the page has another one. */
+    val named: Boolean = false
 ) {
     val detail: String get() = listOfNotNull(
         BrowserAddress.host(url), if (top > 0) "看到 $percent%" else null,
@@ -28,10 +30,13 @@ data class Bookmark(
     fun matches(search: String) = search.isBlank() || title.contains(search.trim(), true) || url.contains(search.trim(), true)
 
     fun toJson(): JSONObject = JSONObject().put("url", url).put("title", title.take(200)).put("top", top).put("percent", percent).put("at", at)
+        .put("named", named)
 
     companion object {
         fun fromJson(j: JSONObject) = Bookmark(j.optString("url"), j.optString("title"),
-            j.optInt("top").coerceAtLeast(0), j.optInt("percent").coerceIn(0, 100), j.optLong("at"))
+            j.optInt("top").coerceAtLeast(0), j.optInt("percent").coerceIn(0, 100), j.optLong("at"),
+            // Version 21 did not write down who chose the title, so there it stays as it is.
+            j.optBoolean("named", j.optLong("at") > 0))
     }
 }
 
@@ -80,10 +85,11 @@ object BrowserStore {
     /** New ones, and those with a new place, come first. A name the user gave stays. */
     fun saveBookmark(context: Context, bookmark: Bookmark) {
         val (same, others) = bookmarks(context).partition { it.url == bookmark.url }
-        writeBookmarks(context, listOf(bookmark.copy(title = same.firstOrNull()?.title ?: bookmark.title)) + others)
+        val old = same.firstOrNull()?.takeIf { it.named }
+        writeBookmarks(context, listOf(if (old != null) bookmark.copy(title = old.title, named = true) else bookmark) + others)
     }
     fun renameBookmark(context: Context, url: String, title: String) =
-        writeBookmarks(context, bookmarks(context).map { if (it.url == url) it.copy(title = title) else it })
+        writeBookmarks(context, bookmarks(context).map { if (it.url == url) it.copy(title = title, named = true) else it })
     fun removeBookmark(context: Context, url: String) =
         writeBookmarks(context, bookmarks(context).filterNot { it.url == url })
 

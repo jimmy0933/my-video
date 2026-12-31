@@ -79,13 +79,22 @@ class Fetcher(
                 return readText(url)
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
-                if (e is HttpStatusException) throw e
-                if (waitForNetwork()) attempt = 0
-                else if (!connectionLost(e) || ++attempt >= 4) throw e
-                delay(attempt * retryDelay)
+                if (e !is HttpStatusException && waitForNetwork()) attempt = 0
+                else if (++attempt >= tries(e, 1)) throw e
+                delay(pause(e, attempt))
             }
         }
     }
+
+    /** How often to ask, for a problem that may pass by itself; [other] = for all the rest. */
+    private fun tries(e: IOException, other: Int) = when {
+        connectionLost(e) || (e as? HttpStatusException)?.busy == true -> 8
+        e is java.net.SocketTimeoutException || (e as? HttpStatusException)?.code == 500 -> 4
+        else -> other
+    }
+
+    private fun pause(e: IOException, attempt: Int) =
+        maxOf(minOf(attempt * retryDelay, 10_000L), ((e as? HttpStatusException)?.wait ?: 0L) * 1000L)
 
     private suspend fun pieces(jobs: List<Job>) = coroutineScope {
         // Where the last run stopped: pieces written, and the length of the file being written.
@@ -201,13 +210,12 @@ class Fetcher(
     private suspend fun downloadPiece(segment: Segment, target: File) {
         var attempt = 0
         while (true) {
-            if (attempt > 0) delay(minOf(attempt * retryDelay, 10_000L))
             try {
                 val request = Http.request(segment.url, item.referer, item.origin, item.userAgent)
                 if (segment.length >= 0)
                     request.header("Range", "bytes=" + segment.offset + "-" + (segment.offset + segment.length - 1))
                 Http.load(client, request.build()) { response ->
-                    if (!response.isSuccessful) throw HttpStatusException(response.code)
+                    if (!response.isSuccessful) throw HttpStatusException(response)
                     val body = response.body ?: throw IOException("空白片段")
                     val input = body.byteStream()
                     if (segment.length >= 0 && response.code == 200) {
@@ -236,7 +244,8 @@ class Fetcher(
                 if ((e as? HttpStatusException)?.permanent == true || isDiskFull(e)) throw e
                 // Changing between Wi-Fi and mobile data takes a while: more patience than with a bad answer.
                 if (e !is HttpStatusException && waitForNetwork()) attempt = 0
-                else if (++attempt >= if (connectionLost(e)) 8 else 4) throw e
+                else if (++attempt >= tries(e, 4)) throw e
+                delay(pause(e, attempt))
             }
         }
     }
@@ -295,7 +304,7 @@ class Fetcher(
                         target.delete()
                         return@load false
                     }
-                    if (!response.isSuccessful) throw HttpStatusException(response.code)
+                    if (!response.isSuccessful) throw HttpStatusException(response)
                     val mime = response.header("Content-Type").orEmpty()
                     if (mime.contains("text/html", true) || mime.contains("json", true))
                         throw FatalException("網站回傳網頁而不是影片，連結可能已過期；請回到網頁重新播放再試")
@@ -361,7 +370,7 @@ class Fetcher(
                 if (target.length() > lastSize) drops = 0
                 lastSize = target.length()
                 if (++drops > 5) throw e
-                delay(drops * 2000L)
+                delay(maxOf(drops * 2000L, ((e as? HttpStatusException)?.wait ?: 0L) * 1000L))
             }
         }
     }

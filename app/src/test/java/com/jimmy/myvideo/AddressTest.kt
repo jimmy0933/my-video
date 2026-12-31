@@ -53,6 +53,14 @@ class AddressTest {
         assertThrows(java.io.IOException::class.java) { Hls.resolve(base, "part:1.ts") }
     }
 
+    @Test fun serverSaysHowLongToWait() {
+        assertEquals(12L, Http.waitSeconds(" 12 "))
+        assertEquals(60L, Http.waitSeconds("3600"))
+        val now = 1_445_412_480_000L // Wed, 21 Oct 2015 07:28:00 GMT
+        assertEquals(30L, Http.waitSeconds("Wed, 21 Oct 2015 07:28:30 GMT", now))
+        for (bad in listOf(null, "", "-5", "soon", "Wed, 21 Oct 2015 07:27:00 GMT")) assertEquals(0L, Http.waitSeconds(bad, now))
+    }
+
     @Test fun mainSoundIsChosen() {
         fun sound(id: String, rate: Int, inside: String) = "<AdaptationSet mimeType=\"audio/mp4\">$inside" +
             "<Representation id=\"$id\" bandwidth=\"$rate\"><BaseURL>$id.mp4</BaseURL></Representation></AdaptationSet>"
@@ -78,6 +86,9 @@ class AddressTest {
         assertEquals(page, Bookmark.fromJson(page.toJson()))
         assertTrue(page.detail, page.detail.startsWith("a.com · 看到 35% · 2023/11/1"))
         // As versions up to 1.0.19 saved them.
+        assertTrue(Bookmark.fromJson(page.copy(named = true).toJson()).named)
+        // Version 21 let the user rename them, but did not write that down.
+        assertTrue(Bookmark.fromJson(page.toJson().apply { remove("named") }).named)
         val old = Bookmark.fromJson(org.json.JSONObject("{\"url\":\"https://a.com/x\",\"title\":\"t\"}"))
         assertEquals(Bookmark("https://a.com/x", "t"), old)
         assertEquals("a.com", old.detail)
