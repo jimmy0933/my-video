@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -130,7 +131,6 @@ private fun Toolbar(
     browser: Browser, tab: BrowserTab, running: Int, onTabs: () -> Unit, openPage: (Page) -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
-    val context = LocalContext.current
     Row(
         Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -138,7 +138,7 @@ private fun Toolbar(
         IconButton(onClick = { browser.back() }, enabled = !tab.isHome, modifier = Modifier.size(40.dp)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, "上一頁")
         }
-        AddressField(tab.id.toString() + tab.url, if (tab.isHome) "" else tab.url, Modifier.weight(1f)) {
+        AddressField(tab.id.toString() + tab.url, if (tab.isHome) "" else tab.url, Modifier.weight(1f), { BookmarkButton(browser, tab) }) {
             tab.load(it)
         }
         IconButton(onClick = { openPage(Page.DOWNLOADS) }, modifier = Modifier.size(42.dp)) {
@@ -157,13 +157,9 @@ private fun Toolbar(
                 @Composable
                 fun entry(text: String, enabled: Boolean = true, action: () -> Unit) =
                     DropdownMenuItem({ Text(text) }, { menu = false; action() }, enabled = enabled)
-                val saved = remember(menu, tab.url) { BrowserStore.bookmarks(context).any { it.url == tab.url } }
                 entry("下載此頁影片", tab.webView != null) { browser.detect(tab, null) }
                 entry("重新整理", !tab.isHome) { tab.webView?.reload() ?: tab.wake() }
                 entry("下一頁", tab.canForward) { tab.webView?.goForward() }
-                entry(if (saved) "移除書籤" else "加入書籤", !tab.isHome) {
-                    browser.message(if (BrowserStore.toggleBookmark(context, tab.url, tab.title)) "已加入書籤" else "已移除書籤")
-                }
                 if (browser.adBlock && !tab.isHome) {
                     val site = AdFilter.site(android.net.Uri.parse(tab.url).host.orEmpty())
                     val allowed = browser.allowsAds(tab.url)
@@ -183,14 +179,36 @@ private fun Toolbar(
     }
 }
 
+/** One tap saves the page and the place on it; for a saved page the choice is a new place or none. */
+@Composable
+private fun BookmarkButton(browser: Browser, tab: BrowserTab) {
+    val context = LocalContext.current
+    var menu by remember(tab.url) { mutableStateOf(false) }
+    val saved = remember(tab.url, BrowserStore.bookmarkChanges) { BrowserStore.bookmarks(context).any { it.url == tab.url } }
+    Box {
+        Icon(if (saved) AppIcons.Bookmark else AppIcons.BookmarkEmpty, if (saved) "已加入書籤" else "加入書籤",
+            tint = if (saved) Green else Soft,
+            modifier = Modifier.size(40.dp).clip(CircleShape)
+                .clickable { if (saved) menu = true else browser.bookmark(tab) }.padding(9.dp))
+        DropdownMenu(menu, { menu = false }) {
+            DropdownMenuItem({ Text("記住目前位置") }, { menu = false; browser.bookmark(tab) })
+            DropdownMenuItem({ Text("移除書籤") }, {
+                menu = false
+                BrowserStore.removeBookmark(context, tab.url)
+                browser.message("已移除書籤")
+            })
+        }
+    }
+}
+
 /** Address and Google search in one field. */
 @Composable
-private fun AddressField(resetKey: String, address: String, modifier: Modifier, onGo: (String) -> Unit) {
+private fun AddressField(resetKey: String, address: String, modifier: Modifier, button: @Composable () -> Unit, onGo: (String) -> Unit) {
     val focus = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
     var text by remember(resetKey) { mutableStateOf(TextFieldValue(address)) }
     Row(
-        modifier.height(40.dp).clip(RoundedCornerShape(20.dp)).background(Panel).padding(horizontal = 12.dp),
+        modifier.height(40.dp).clip(RoundedCornerShape(20.dp)).background(Panel).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         BasicTextField(
@@ -218,7 +236,8 @@ private fun AddressField(resetKey: String, address: String, modifier: Modifier, 
         )
         if (focused && text.text.isNotEmpty()) Icon(
             Icons.Default.Close, "清除", tint = Soft,
-            modifier = Modifier.size(24.dp).clickable { text = TextFieldValue("") }.padding(3.dp))
+            modifier = Modifier.padding(end = 12.dp).size(24.dp).clickable { text = TextFieldValue("") }.padding(3.dp))
+        else if (!focused && address.isNotEmpty()) button()
     }
 }
 
@@ -237,7 +256,7 @@ private fun HomePage(browser: Browser, tab: BrowserTab) {
     val context = LocalContext.current
     var text by remember(tab.id) { mutableStateOf("") }
     val focus = LocalFocusManager.current
-    val bookmarks = remember(tab.id, tab.url) { BrowserStore.bookmarks(context).take(12) }
+    val bookmarks = remember(tab.id, tab.url, BrowserStore.bookmarkChanges) { BrowserStore.bookmarks(context).take(12) }
     fun go(videosOnly: Boolean) {
         if (text.isBlank()) return
         focus.clearFocus()
@@ -273,12 +292,15 @@ private fun HomePage(browser: Browser, tab: BrowserTab) {
             }
         }
         if (bookmarks.isNotEmpty()) item { Text("我的書籤", fontWeight = FontWeight.Bold) }
-        items(bookmarks) { PageRow(it.title, it.url, { tab.load(it.url) }, null) }
+        items(bookmarks) { PageRow(it.title, it.url, { browser.open(it, tab) }, null, it.detail) }
     }
 }
 
 @Composable
-fun PageRow(title: String, url: String, onClick: () -> Unit, onRemove: (() -> Unit)?) {
+fun PageRow(
+    title: String, url: String, onClick: () -> Unit, onRemove: (() -> Unit)?, detail: String = BrowserAddress.host(url),
+    onEdit: (() -> Unit)? = null
+) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).clickable(onClick = onClick)
             .padding(start = 14.dp, end = 4.dp).heightIn(min = 56.dp),
@@ -286,9 +308,10 @@ fun PageRow(title: String, url: String, onClick: () -> Unit, onRemove: (() -> Un
     ) {
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Text(title.ifBlank { url }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(BrowserAddress.host(url), color = Soft, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(detail, color = Soft, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall)
         }
+        if (onEdit != null) IconButton(onEdit) { Icon(Icons.Default.Edit, "編輯書籤", tint = Soft) }
         if (onRemove != null) IconButton(onRemove) { Icon(Icons.Default.Close, "移除", tint = Soft) }
     }
 }

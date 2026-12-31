@@ -257,9 +257,46 @@ fun PagesScreen(title: String, load: () -> List<SavedPage>, onBack: () -> Unit, 
         if (pages.isEmpty()) Text("目前沒有內容。", color = Soft, modifier = Modifier.padding(20.dp))
         LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(pages, key = { it.url }) { page ->
-                PageRow(page.title, page.url, { onOpen(page.url) }) { onRemove(page); pages = load() }
+                PageRow(page.title, page.url, { onOpen(page.url) }, { onRemove(page); pages = load() })
             }
         }
+    }
+}
+
+/** Pages to come back to; opening one goes to the place where it was left. */
+@Composable
+fun BookmarksScreen(onBack: () -> Unit, onOpen: (Bookmark) -> Unit) {
+    val context = LocalContext.current
+    val all = remember(BrowserStore.bookmarkChanges) { BrowserStore.bookmarks(context) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var editing by remember { mutableStateOf<Bookmark?>(null) }
+    BackHandler(onBack = onBack)
+    val shown = all.filter { it.matches(search) }
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        PageHeader("我的書籤" + if (all.isEmpty()) "" else "（${all.size}）", onBack)
+        if (all.isEmpty()) Text("還沒有書籤。看網頁時按網址旁的書籤圖示，就會記住這一頁和看到的位置。",
+            color = Soft, modifier = Modifier.padding(20.dp))
+        else OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            placeholder = { Text("搜尋名稱或網址") }, singleLine = true)
+        if (all.isNotEmpty() && shown.isEmpty()) Text("沒有符合的書籤。", color = Soft, modifier = Modifier.padding(20.dp))
+        LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(shown, key = { it.url }) { PageRow(it.title, it.url, { onOpen(it) }, null, it.detail) { editing = it } }
+        }
+    }
+    editing?.let { bookmark ->
+        var name by remember(bookmark) { mutableStateOf(bookmark.title) }
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("編輯書籤") },
+            text = { OutlinedTextField(name, { name = it }, label = { Text("名稱") }, singleLine = true) },
+            confirmButton = {
+                TextButton({ BrowserStore.renameBookmark(context, bookmark.url, name.trim()); editing = null }, enabled = name.isNotBlank()) { Text("儲存") }
+            },
+            dismissButton = {
+                TextButton({ BrowserStore.removeBookmark(context, bookmark.url); editing = null }) { Text("移除書籤", color = Red) }
+                TextButton({ editing = null }) { Text("取消") }
+            }
+        )
     }
 }
 

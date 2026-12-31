@@ -182,8 +182,7 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
                 when (page) {
                     Page.BROWSER -> {}
                     Page.DOWNLOADS -> DownloadsScreen(downloads, lastPlayed, back, { playing = it }, go)
-                    Page.BOOKMARKS -> PagesScreen("我的書籤", { BrowserStore.bookmarks(context) }, back, go,
-                        { BrowserStore.toggleBookmark(context, it.url, it.title) }, null)
+                    Page.BOOKMARKS -> BookmarksScreen(back) { browser.open(it); open(Page.BROWSER) }
                     Page.HISTORY -> PagesScreen("瀏覽紀錄", { BrowserStore.history(context) }, back, go,
                         { BrowserStore.removeHistory(context, it.url) }, { BrowserStore.clearHistory(context) })
                     Page.SETTINGS -> SettingsScreen(browser, back, ::message)

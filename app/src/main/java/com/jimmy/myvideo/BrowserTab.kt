@@ -87,7 +87,25 @@ class BrowserTab(
 
     val isHome get() = url == BrowserAddress.HOME
 
+    /** Place of a bookmark to go to once its page is there: address and distance from the top. */
+    private var returnTo: Pair<String, Int>? = null
+
+    fun comeBackTo(bookmark: Bookmark) { returnTo = if (bookmark.top > 0) bookmark.url to bookmark.top else null }
+
+    /** This page as a bookmark, with the place it is scrolled to. */
+    fun asBookmark(done: (Bookmark) -> Unit) {
+        val page = Bookmark(url, title, at = System.currentTimeMillis())
+        val view = webView ?: return done(page)
+        view.evaluateJavascript(PageScript.PLACE) { raw ->
+            val json = runCatching { JSONObject(JSONArray("[$raw]").getString(0)) }.getOrDefault(JSONObject())
+            val top = json.optInt("top").coerceAtLeast(0)
+            val all = json.optInt("all")
+            done(page.copy(top = top, percent = if (all > 0) (top * 100L / all).toInt().coerceIn(0, 100) else 0))
+        }
+    }
+
     fun load(address: String) {
+        if (returnTo?.first != address) returnTo = null
         url = address
         if (address == BrowserAddress.HOME) {
             title = "新分頁"
@@ -378,6 +396,12 @@ class BrowserTab(
                 canBack = v.canGoBack()
                 canForward = v.canGoForward()
                 v.title?.takeIf { it.isNotBlank() }?.let { title = it }
+                returnTo?.let { (page, top) ->
+                    returnTo = null
+                    // Sites may send phones to another host, but a different path is a different page.
+                    fun path(a: String) = android.net.Uri.parse(a).path.orEmpty().trimEnd('/')
+                    if (path(page) == path(address)) v.evaluateJavascript(PageScript.returnTo(top), null)
+                }
                 if (!waiting && webView === v && BrowserAddress.isWebUrl(address)) BrowserStore.visit(activity, address, title)
                 browser.saveTabs()
             }
@@ -501,6 +525,21 @@ class Browser(val activity: ComponentActivity) {
 
     fun open(address: String = BrowserAddress.HOME) =
         insert(BrowserTab(this, address, BrowserAddress.displayName(address)))
+
+    /** In a new tab, unless [tab] is given. */
+    fun open(bookmark: Bookmark, tab: BrowserTab? = null) {
+        val target = tab ?: BrowserTab(this, bookmark.url, bookmark.title)
+        target.comeBackTo(bookmark)
+        if (tab == null) insert(target) else tab.load(bookmark.url)
+    }
+
+    /** Saves the page, or for one already saved the place it is at now. */
+    fun bookmark(tab: BrowserTab) = tab.asBookmark {
+        if (!BrowserAddress.isWebUrl(it.url)) return@asBookmark
+        val had = BrowserStore.bookmarks(activity).any { old -> old.url == it.url }
+        BrowserStore.saveBookmark(activity, it)
+        message((if (had) "已更新書籤位置" else "已加入書籤") + if (it.top > 0) "（看到 ${it.percent}%）" else "")
+    }
 
     /** Windows pages asked for that are not shown (yet). */
     private val held = mutableListOf<BrowserTab>()

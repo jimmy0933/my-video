@@ -768,6 +768,49 @@ class DeviceTest {
         }
     }
 
+    /** A bookmark remembers the place on the page, also when the page only gets that long while it loads. */
+    @Test fun bookmarkReturnsToItsPlace() {
+        val address = url("/tall.html")
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var browser: Browser
+                scenario.onActivity { browser = it.browser; browser.open(address) }
+                var result = ""
+                fun ask(script: String): String {
+                    result = ""
+                    scenario.onActivity { browser.active!!.webView!!.evaluateJavascript(script) { r -> result = r } }
+                    return waitFor("網頁回答", 20) { result.takeIf { it.isNotEmpty() } }
+                }
+                waitFor("長頁面", 60) { ask("document.documentElement.scrollHeight").toIntOrNull()?.takeIf { it > 5000 } }
+                ask("scrollTo(0, 3000)")
+                Thread.sleep(500)
+                press("加入書籤")
+                val saved = waitFor("書籤", 20) { BrowserStore.bookmarks(context).firstOrNull { it.url == address } }
+                assertEquals(3000.0, saved.top.toDouble(), 3.0)
+                assertEquals("很長的頁面", saved.title)
+                assertTrue("${saved.percent}", saved.percent in 40..80)
+                screenshot("bookmark-saved")
+
+                scenario.onActivity { it.page = Page.BOOKMARKS }
+                Thread.sleep(1000)
+                screenshot("bookmarks")
+                scenario.onActivity { it.page = Page.BROWSER; browser.open(saved) }
+                waitFor("回到位置", 30) { ask("Math.round(scrollY)").toIntOrNull()?.takeIf { kotlin.math.abs(it - 3000) < 4 } }
+
+                // Saving again keeps a name the user gave, and takes the new place.
+                BrowserStore.renameBookmark(context, address, "我的名稱")
+                ask("scrollTo(0, 500)")
+                Thread.sleep(1500)
+                assertEquals("500", ask("Math.round(scrollY)"))
+                scenario.onActivity { browser.bookmark(browser.active!!) }
+                val again = waitFor("新位置", 20) { BrowserStore.bookmarks(context).single { it.url == address }.takeIf { it.top < 600 } }
+                assertEquals("我的名稱", again.title)
+            }
+        } finally {
+            BrowserStore.removeBookmark(context, address)
+        }
+    }
+
     /** Muting silences the video at once and stays for the next one, until it is taken back. */
     @Test fun muteStaysForTheNextVideo() {
         val before = Settings.muted(context)

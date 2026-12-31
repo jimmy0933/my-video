@@ -73,6 +73,17 @@ class AddressTest {
         assertFalse(MediaCheck.cutShort(600.0, 0.0))
     }
 
+    @Test fun bookmarksKeepTheirPlace() {
+        val page = Bookmark("https://a.com/x", "好片", 1200, 35, 1_700_000_000_000)
+        assertEquals(page, Bookmark.fromJson(page.toJson()))
+        assertTrue(page.detail, page.detail.startsWith("a.com · 看到 35% · 2023/11/1"))
+        // As versions up to 1.0.19 saved them.
+        val old = Bookmark.fromJson(org.json.JSONObject("{\"url\":\"https://a.com/x\",\"title\":\"t\"}"))
+        assertEquals(Bookmark("https://a.com/x", "t"), old)
+        assertEquals("a.com", old.detail)
+        assertTrue(page.matches(" 好 ") && page.matches("A.COM") && page.matches("") && !page.matches("b.com"))
+    }
+
     @Test fun storageOfPickedFolder() {
         assertNull(VideoSaver.volume("primary:Movies"))
         assertNull(VideoSaver.volume("home:"))
