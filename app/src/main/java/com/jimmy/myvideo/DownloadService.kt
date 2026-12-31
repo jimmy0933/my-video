@@ -7,7 +7,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.PowerManager
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.io.File
@@ -175,8 +179,10 @@ class DownloadService : Service() {
         var note = ""
         if (!mergedOk.isFile || !merged.isFile) {
             val fetched = Fetcher(dir, item, Http.client,
-                { Http.text(it, item.referer, item.origin, item.userAgent) }
-            ) { done, bytes -> status("下載中", (done * 90).toInt(), bytes) }.fetch()
+                { Http.text(it, item.referer, item.origin, item.userAgent) },
+                { done, bytes -> status("下載中", (done * 90).toInt(), bytes) },
+                { waitForNetwork(item.id) }
+            ).fetch()
             checkActive()
             if (item.kind == MediaUrl.FILE) {
                 result = fetched.video.single()
@@ -266,6 +272,9 @@ class DownloadService : Service() {
             }.remux(listOf(target), emptyList(), target, item.bytes)
             else Converter.convert(this, listOf(old), emptyList(), target, true) { status("轉檔中", (it * 95).toInt(), null) }
             Remuxer(checkActive) {}.verify(target)
+            // The old file is deleted at the end, so the new one has to be all of it.
+            if (MediaCheck.cutShort(MediaCheck.seconds(this, old), MediaCheck.seconds(this, android.net.Uri.fromFile(target))))
+                throw IOException("轉出的影片不完整")
             val size = target.length()
             requireSpace(size, item.folder)
             val uri = VideoSaver.save(this, item, target, "mp4", checkActive) { status("儲存到手機", 95 + (it * 4).toInt(), null) }
@@ -279,6 +288,22 @@ class DownloadService : Service() {
         } finally {
             target.delete()
         }
+    }
+
+    /** False when there is a network. Else waits for one, but not for ever: waiting keeps the phone awake. */
+    private suspend fun waitForNetwork(id: Long): Boolean {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        fun online() = manager.getNetworkCapabilities(manager.activeNetwork)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        if (online()) return false
+        AppLog.log("下載", "等待網路 影片#" + id % 100_000)
+        val end = SystemClock.elapsedRealtime() + 30 * 60_000L
+        while (!online()) {
+            if (SystemClock.elapsedRealtime() > end) throw IOException("網路中斷太久，連上網路後請按「繼續」")
+            DownloadStore.patch(this, id, save = false) { if (it.state == State.RUNNING) it.copy(message = "等待網路") else it }
+            delay(2_000)
+        }
+        return true
     }
 
     /** [folder]: where the file goes; "" = the phone's own storage, which also holds the temporary files. */

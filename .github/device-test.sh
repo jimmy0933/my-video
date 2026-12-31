@@ -17,7 +17,12 @@ gms="Killing [0-9]*:$app/.*depends on provider com.google.android.gms/"
 run() {
   timeout 420 adb shell am instrument -w -r -e class "$app.DeviceTest#$1" "$app.test/androidx.test.runner.AndroidJUnitRunner" > "$out/$1.txt" 2>&1
 }
-for t in plainFile hlsTransportStream hlsWithSeparateSound dash discontinuityWithAdvertisement longVideoKeepsPlaying oldDownloadIsRepaired webPageVideosAreFoundAndDownloaded adsAreBlocked videosAreFoundWithoutPlayingThem newWindowsOfOtherSitesStayAway commonFormatsPlay timelineSettings controlsHide tapsNearTimelineDoNotPause pastDownloadsAreKept unplayableFileIsNotKept onlyDeletedVideosAreGone logIsShownWithoutNames cancellingAConversionKeepsTheVideo swipesWorkWhileZoomed muteStaysForTheNextVideo; do
+# These first, in this order; tests that are not named here follow by themselves.
+tests="plainFile hlsTransportStream hlsWithSeparateSound dash discontinuityWithAdvertisement longVideoKeepsPlaying oldDownloadIsRepaired webPageVideosAreFoundAndDownloaded adsAreBlocked videosAreFoundWithoutPlayingThem newWindowsOfOtherSitesStayAway commonFormatsPlay timelineSettings controlsHide tapsNearTimelineDoNotPause pastDownloadsAreKept unplayableFileIsNotKept onlyDeletedVideosAreGone logIsShownWithoutNames cancellingAConversionKeepsTheVideo swipesWorkWhileZoomed muteStaysForTheNextVideo"
+for t in $(sed -n 's/.*@Test fun \([A-Za-z0-9_]*\)(.*/\1/p' app/src/androidTest/java/com/jimmy/myvideo/DeviceTest.kt); do
+  case " $tests " in *" $t "*) ;; *) tests="$tests $t" ;; esac
+done
+for t in $tests; do
   timeout 60 adb wait-for-device || { echo "FAILED $t: no emulator"; failed=1; continue; }
   before=$(grep -c "$gms" $out/logcat.txt)
   run "$t"

@@ -56,6 +56,16 @@ object MediaCheck {
         }
     }.getOrElse { "無法讀取：" + it.message }
 
+    /** Length of the longest track; 0 = unknown. */
+    fun seconds(context: Context, uri: Uri): Double = runCatching {
+        formats(context, uri) { list ->
+            list.maxOfOrNull { if (it.containsKey(MediaFormat.KEY_DURATION)) it.getLong(MediaFormat.KEY_DURATION) else 0L } ?: 0L
+        } / 1_000_000.0
+    }.getOrDefault(0.0)
+
+    /** Is a converted video clearly shorter than the one it was made from? Some files state their length only roughly. */
+    fun cutShort(before: Double, after: Double) = before > 0 && after > 0 && before - after > maxOf(2.0, before * .1)
+
     private fun decodable(format: MediaFormat): Boolean = runCatching {
         // A frame rate in the format makes this lookup fail on some versions.
         val plain = MediaFormat(format).apply { removeKey(MediaFormat.KEY_FRAME_RATE) }

@@ -43,6 +43,36 @@ class AddressTest {
         assertFalse(same("p?url=https%3A%2F%2Fb.com%2Fv.m3u8%3Fk%3D1", "p?url=https%3A%2F%2Fb.com%2Fw.m3u8%3Fk%3D1"))
     }
 
+    @Test fun addressesInPlaylists() {
+        val base = "https://a.com/v/list.m3u8?k=1#t"
+        for ((relative, whole) in listOf("seg{1}.ts" to "v/seg%7B1%7D.ts", "a^b.ts" to "v/a%5Eb.ts", "100%.ts" to "v/100%.ts",
+            "a b.ts" to "v/a%20b.ts", "../x.ts?q=1" to "x.ts?q=1", "/y.ts" to "y.ts", "?k=2" to "v/list.m3u8?k=2"))
+            assertEquals("https://a.com/$whole", Hls.resolve(base, relative))
+        assertEquals("https://b.com/x.ts", Hls.resolve(base, "//b.com/x.ts"))
+        assertEquals("https://a.com/%7Bid%7D/x.ts", Hls.resolve("https://a.com/{id}/l.m3u8", "x.ts"))
+        assertThrows(java.io.IOException::class.java) { Hls.resolve(base, "part:1.ts") }
+    }
+
+    @Test fun mainSoundIsChosen() {
+        fun sound(id: String, rate: Int, inside: String) = "<AdaptationSet mimeType=\"audio/mp4\">$inside" +
+            "<Representation id=\"$id\" bandwidth=\"$rate\"><BaseURL>$id.mp4</BaseURL></Representation></AdaptationSet>"
+        fun best(vararg sounds: String) = Dash.parse("<MPD mediaPresentationDuration=\"PT9S\"><Period><AdaptationSet mimeType=\"video/mp4\">" +
+            "<Representation id=\"v\" bandwidth=\"9\"><BaseURL>v.mp4</BaseURL></Representation></AdaptationSet>" +
+            sounds.joinToString("") + "</Period></MPD>", "https://a.com/m.mpd").bestAudio?.id
+        val comment = sound("comment", 192, "<Role value=\"commentary\"/>")
+        assertEquals("main", best(comment, sound("main", 128, "<Role value=\"main\"/>"), sound("low", 64, "<Role value=\"main\"/>")))
+        assertEquals("plain", best(comment, sound("plain", 128, "")))
+        assertEquals("comment", best(comment))
+    }
+
+    @Test fun shortenedConversionIsNoticed() {
+        assertTrue(MediaCheck.cutShort(600.0, 300.0))
+        assertFalse(MediaCheck.cutShort(600.0, 598.0))
+        assertFalse(MediaCheck.cutShort(5.0, 4.0))
+        assertFalse(MediaCheck.cutShort(0.0, 300.0))
+        assertFalse(MediaCheck.cutShort(600.0, 0.0))
+    }
+
     @Test fun storageOfPickedFolder() {
         assertNull(VideoSaver.volume("primary:Movies"))
         assertNull(VideoSaver.volume("home:"))

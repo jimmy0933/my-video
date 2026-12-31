@@ -33,6 +33,9 @@ class FetcherTest {
     private val movie = Random(1).nextBytes(900_000)
     private fun piece(i: Int) = Random(i).nextBytes(10_000 + i)
     @Volatile private var broken = false
+    /** The first so many requests for every address end without an answer. */
+    @Volatile private var dropped = 0
+    private val tries = java.util.concurrent.ConcurrentHashMap<String, Int>()
     /** Every answer has another ETag. */
     @Volatile private var nervous = false
 
@@ -45,6 +48,7 @@ class FetcherTest {
         hits += path + " " + (range ?: "")
         val from = range?.removePrefix("bytes=")?.substringBefore('-')?.toInt() ?: 0
         return when {
+            tries.merge(path, 1, Int::plus)!! <= (if (path == "/list.m3u8") minOf(dropped, dropped / 2 + 1) else dropped) -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
             x.getHeader("Referer") != "https://site.test/watch" -> reply(403)
             path == "/html.mp4" -> reply(200, "<html>".toByteArray(), "text/html")
             path == "/movie.mp4" -> if (from >= movie.size)
@@ -140,6 +144,42 @@ class FetcherTest {
     @Test fun alwaysChangingMarksDoNotStopADownload() {
         nervous = true
         assertArrayEquals(movie, fetch("file", "/versions.mp4").video.single().readBytes())
+    }
+
+    private fun fetchWhileDropping(path: String, kind: String, drops: Int, wait: suspend () -> Boolean): Fetched {
+        dropped = drops
+        tries.clear()
+        val item = DownloadRecord(7, "t", "", kind, base + path, referer = "https://site.test/watch")
+        return runBlocking {
+            Fetcher(folder.root, item, OkHttpClient.Builder().retryOnConnectionFailure(false).build(),
+                { Http.text(it, item.referer, "", "") }, { _, _ -> }, wait, 1L).fetch()
+        }
+    }
+
+    @Test fun shortOutageIsSurvived() {
+        val done = fetchWhileDropping("/list.m3u8", "hls", 5) { false }
+        assertArrayEquals((0 until 12).map(::piece).reduce { a, b -> a + b }, done.video[0].readBytes() + done.video[1].readBytes())
+    }
+
+    @Test fun waitsWhileThePhoneHasNoNetwork() {
+        for ((kind, path) in listOf("hls" to "/list.m3u8", "file" to "/movie.mp4")) {
+            Fetcher.deleteAll(folder.root, 7)
+            var waited = 0
+            val done = fetchWhileDropping(path, kind, Int.MAX_VALUE) { waited++; if (waited > 20) dropped = 0; true }
+            assertTrue(waited > 20)
+            if (kind == "file") assertArrayEquals(movie, done.video.single().readBytes()) else assertEquals(2, done.video.size)
+        }
+    }
+
+    @Test fun progressIsReplacedInOneStep() {
+        broken = true
+        assertThrows(IOException::class.java) { fetch("hls", "/list.m3u8") }
+        // The app was ended while the next state was being written.
+        File(folder.root, "7.state.new").writeText("{\"sig")
+        broken = false
+        hits.clear()
+        fetch("hls", "/list.m3u8")
+        assertFalse(hits.any { it.startsWith("/p0.ts") })
     }
 
     @Test fun webPageIsNotAPiece() {

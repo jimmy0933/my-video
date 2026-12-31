@@ -1,7 +1,7 @@
 package com.jimmy.myvideo
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
-import java.net.URI
 
 /** One piece to fetch. [length] < 0 means the whole address. */
 data class Segment(val url: String, val offset: Long = 0L, val length: Long = -1L)
@@ -45,12 +45,8 @@ object Hls {
     fun resolve(base: String, relative: String): String {
         val raw = relative.trim()
         if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) return raw
-        // Unescaped characters are common in playlists; java.net.URI is strict about them.
-        val safe = raw.replace(" ", "%20").replace("|", "%7C").replace("[", "%5B").replace("]", "%5D")
-        val cleanBase = base.substringBefore('#')
-        if (safe.startsWith("?")) return cleanBase.substringBefore('?') + safe
-        return URI(cleanBase.substringBefore('?').replace(" ", "%20").replace("|", "%7C"))
-            .resolve(safe).toString()
+        // Unescaped characters are common in playlists; OkHttp takes them as browsers do, java.net.URI does not.
+        return base.toHttpUrlOrNull()?.resolve(raw)?.toString() ?: throw IOException("播放清單裡的網址格式錯誤")
     }
 
     fun attributes(line: String): Map<String, String> =

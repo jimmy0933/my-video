@@ -28,7 +28,10 @@ class Fetcher(
     private val client: OkHttpClient,
     private val readText: suspend (String) -> Http.Page,
     /** 0..1 done, bytes so far. */
-    private val onProgress: (Double, Long) -> Unit
+    private val onProgress: (Double, Long) -> Unit,
+    /** Returns once the phone has a network; false = it had one all the time, so that was not the problem. */
+    private val waitForNetwork: suspend () -> Boolean = { false },
+    private val retryDelay: Long = 1500L
 ) {
     private fun file(suffix: String) = File(dir, item.id.toString() + "." + suffix)
     private val stateFile = file("state")
@@ -49,7 +52,7 @@ class Fetcher(
         var singleVideo = false
         var singleAudio = false
         if (item.kind == MediaUrl.DASH) {
-            val info = readText(item.url).let { Dash.parse(it.text, it.url) }
+            val info = page(item.url).let { Dash.parse(it.text, it.url) }
             val v = info.videos.firstOrNull { it.id == item.videoTrack } ?: info.videos.first()
             val a = info.tracks.firstOrNull { !it.video && it.id == item.audioTrack } ?: info.bestAudio
             video = listOf(v.part)
@@ -57,9 +60,9 @@ class Fetcher(
             singleVideo = v.singleFile
             singleAudio = a?.singleFile == true
         } else {
-            video = readText(item.url).let { Hls.parts(it.text, it.url) }
+            video = page(item.url).let { Hls.parts(it.text, it.url) }
             audio = if (item.audioUrl.isBlank()) emptyList()
-                else readText(item.audioUrl).let { Hls.parts(it.text, it.url) }
+                else page(item.audioUrl).let { Hls.parts(it.text, it.url) }
         }
         val videoFiles = video.indices.map { file("v$it") }
         val audioFiles = audio.indices.map { file("a$it") }
@@ -67,6 +70,21 @@ class Fetcher(
             audio.flatMapIndexed { i, p -> p.segments.map { Job(audioFiles[i], it, singleAudio) } }
         pieces(jobs)
         return Fetched(videoFiles, audioFiles, video.first().fragmented)
+    }
+
+    private suspend fun page(url: String): Http.Page {
+        var attempt = 0
+        while (true) {
+            try {
+                return readText(url)
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (e is HttpStatusException) throw e
+                if (waitForNetwork()) attempt = 0
+                else if (!connectionLost(e) || ++attempt >= 4) throw e
+                delay(attempt * retryDelay)
+            }
+        }
     }
 
     private suspend fun pieces(jobs: List<Job>) = coroutineScope {
@@ -89,8 +107,13 @@ class Fetcher(
         var reported = 0L
         val ahead = ArrayDeque<Pair<File, Deferred<Result<Unit>>>>()
         var next = done
-        fun save() = stateFile.writeText(JSONObject().put("signature", signature).put("done", done)
-            .put("length", if (done > 0) jobs[done - 1].file.length() else 0L).toString())
+        // Replaced in one step: half a file, when Android ends the app right here, would mean starting all over.
+        val newState = file("state.new")
+        fun save() {
+            newState.writeText(JSONObject().put("signature", signature).put("done", done)
+                .put("length", if (done > 0) jobs[done - 1].file.length() else 0L).toString())
+            if (!newState.renameTo(stateFile)) throw IOException("無法儲存下載進度")
+        }
 
         try {
             while (done < jobs.size) {
@@ -176,9 +199,9 @@ class Fetcher(
     }
 
     private suspend fun downloadPiece(segment: Segment, target: File) {
-        var failure: IOException? = null
-        for (attempt in 0 until 4) {
-            if (attempt > 0) delay(attempt * 1500L)
+        var attempt = 0
+        while (true) {
+            if (attempt > 0) delay(minOf(attempt * retryDelay, 10_000L))
             try {
                 val request = Http.request(segment.url, item.referer, item.origin, item.userAgent)
                 if (segment.length >= 0)
@@ -210,11 +233,12 @@ class Fetcher(
                 return
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
-                failure = e
-                if ((e as? HttpStatusException)?.permanent == true || isDiskFull(e)) break
+                if ((e as? HttpStatusException)?.permanent == true || isDiskFull(e)) throw e
+                // Changing between Wi-Fi and mobile data takes a while: more patience than with a bad answer.
+                if (e !is HttpStatusException && waitForNetwork()) attempt = 0
+                else if (++attempt >= if (connectionLost(e)) 8 else 4) throw e
             }
         }
-        throw failure ?: IOException("無法下載")
     }
 
     /** Told by its content: some sites label real pieces as text or pictures. */
@@ -328,6 +352,11 @@ class Fetcher(
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
                 if (e is FatalException || isDiskFull(e) || (e as? HttpStatusException)?.permanent == true) throw e
+                if (e !is HttpStatusException && waitForNetwork()) {
+                    drops = 0
+                    lastSize = target.length()
+                    continue
+                }
                 // Progress since the last drop means the connection is just unstable.
                 if (target.length() > lastSize) drops = 0
                 lastSize = target.length()
@@ -341,6 +370,12 @@ class Fetcher(
 
     companion object {
         private const val PARALLEL = 4
+
+        /** The way to the server broke; it did not give a wrong answer. */
+        fun connectionLost(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(5).any {
+            it is java.net.SocketException || it is java.net.UnknownHostException || it is java.io.EOFException ||
+                it.message.orEmpty().contains("unexpected end of stream")
+        }
 
         fun isDiskFull(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(5).any {
             it.message.orEmpty().contains("ENOSPC") || it.message.orEmpty().contains("No space left", true)

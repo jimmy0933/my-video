@@ -9,13 +9,16 @@ data class DashTrack(
     val id: String, val video: Boolean, val height: Int, val width: Int, val bandwidth: Long,
     val part: Part,
     /** True when the whole track is one plain file. */
-    val singleFile: Boolean
+    val singleFile: Boolean,
+    /** 0 = marked as the main one, 1 = not marked, 2 = something else, like a commentary. */
+    val role: Int = 1
 )
 
 data class DashInfo(val seconds: Double, val tracks: List<DashTrack>) {
     val videos get() = tracks.filter { it.video }.sortedWith(
         compareByDescending<DashTrack> { it.height }.thenByDescending { it.bandwidth })
-    val bestAudio get() = tracks.filter { !it.video }.maxByOrNull { it.bandwidth }
+    val bestAudio get() = tracks.filter { !it.video }
+        .sortedWith(compareBy<DashTrack> { it.role }.thenByDescending { it.bandwidth }).firstOrNull()
 }
 
 /** The common subset of MPEG-DASH: one finished, unprotected, single-period video in MP4. */
@@ -69,6 +72,12 @@ object Dash {
         val periodBase = base(base(manifestUrl, root), period)
         for (set in period.children("AdaptationSet")) {
             val setBase = base(periodBase, set)
+            val roles = set.children("Role").map { it.getAttribute("value").lowercase() }
+            val role = when {
+                "main" in roles && set.child("Accessibility") == null -> 0
+                roles.isEmpty() && set.child("Accessibility") == null -> 1
+                else -> 2
+            }
             for (rep in set.children("Representation")) {
                 if (set.child("ContentProtection") != null || rep.child("ContentProtection") != null) {
                     protected = true
@@ -92,7 +101,7 @@ object Dash {
                 }
                 tracks += DashTrack(
                     id, video, attribute("height").toIntOrNull() ?: 0, attribute("width").toIntOrNull() ?: 0,
-                    bandwidth, Part(segments, true), own == null && shared == null && list == null
+                    bandwidth, Part(segments, true), own == null && shared == null && list == null, role
                 )
             }
         }

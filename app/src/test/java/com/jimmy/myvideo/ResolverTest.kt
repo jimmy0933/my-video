@@ -66,7 +66,7 @@ class ResolverTest {
         val choice = resolve("/v/master.m3u8", "/cdn/x/hi.m3u8").single()
         val item = DownloadRecord(7, "t", "", "hls", choice.url, choice.audioUrl)
         val done = runBlocking {
-            Fetcher(folder.root, item, OkHttpClient(), { Http.text(it, "", "", "") }) { _, _ -> }.fetch()
+            Fetcher(folder.root, item, OkHttpClient(), { Http.text(it, "", "", "") }, { _, _ -> }).fetch()
         }
         assertEquals("picture", done.video.single().readText())
         assertEquals("sound", done.audio.single().readText())
