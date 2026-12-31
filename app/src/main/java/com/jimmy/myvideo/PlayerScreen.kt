@@ -22,15 +22,23 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -328,21 +336,20 @@ fun PlayerScreen(
         }
         if (controls || problem.isNotEmpty()) Row(
             Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .74f), Color.Transparent)))
                 .safeDrawingPadding().padding(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White) }
+            IconButton(onClose) { EdgedIcon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             Text(item.title, Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium)
+                style = MaterialTheme.typography.bodyMedium.copy(shadow = EDGE))
             IconButton({
                 muted = !muted
                 Settings.setMuted(context, muted)
                 player.mute(muted)
                 show()
-            }) { Icon(if (muted) AppIcons.Muted else AppIcons.Sound, if (muted) "取消靜音" else "靜音", tint = Color.White) }
+            }) { EdgedIcon(if (muted) AppIcons.Muted else AppIcons.Sound, if (muted) "取消靜音" else "靜音") }
             Box {
-                IconButton({ show(); menu = true }) { Icon(Icons.Default.MoreVert, "更多", tint = Color.White) }
+                IconButton({ show(); menu = true }) { EdgedIcon(Icons.Default.MoreVert, "更多") }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text("用其他播放器開啟") }, { menu = false; onExternal(item) })
                     DropdownMenuItem({ Text("轉成相容的 MP4（H.264）") }, { menu = false; convert() })
@@ -351,14 +358,13 @@ fun PlayerScreen(
         }
         if (controls && problem.isEmpty()) Column(
             Modifier.fillMaxWidth().align(Alignment.BottomCenter)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .74f))))
                 .safeDrawingPadding().padding(horizontal = 12.dp)
                 .padding(bottom = remember { Settings.barOffset(context) }.dp)
                 .onGloballyPositioned { barArea[0] = it.boundsInRoot().run { top..bottom } }
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(Sizes.time((if (duration > 0) minOf(now, duration) else now) / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium)
-                Text(Sizes.time(duration / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                Text(Sizes.time((if (duration > 0) minOf(now, duration) else now) / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium.copy(shadow = EDGE))
+                Text(Sizes.time(duration / 1000.0), color = Color.White, style = MaterialTheme.typography.labelMedium.copy(shadow = EDGE))
             }
             PlayerBar(
                 if (duration > 0) now.toFloat() / duration else 0f, playing, remember { Settings.barThickness(context) },
@@ -370,6 +376,15 @@ fun PlayerScreen(
     }
 }
 
+/** The picture is not darkened behind the controls; a dark edge keeps them readable on bright ones. */
+private val EDGE = Shadow(Color.Black, Offset(0f, 1f), 6f)
+
+@Composable
+private fun EdgedIcon(icon: ImageVector, name: String, size: Dp = 24.dp, opacity: Float = 1f) = Box {
+    Icon(icon, null, Modifier.size(size).scale(1.08f).blur(2.dp, BlurredEdgeTreatment.Unbounded), tint = Color.Black.copy(alpha = .7f * opacity))
+    Icon(icon, name, Modifier.size(size), tint = Color.White.copy(alpha = opacity))
+}
+
 /** Play / pause button and timeline; the settings show the same one as a preview. */
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -377,8 +392,7 @@ internal fun PlayerBar(
     value: Float, playing: Boolean, thickness: Float, opacity: Float, onToggle: () -> Unit, onChange: (Float) -> Unit, onChangeFinished: () -> Unit = {}
 ) = Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
     IconButton(onToggle) {
-        Icon(if (playing) AppIcons.Pause else Icons.Default.PlayArrow, if (playing) "暫停" else "播放",
-            Modifier.size(30.dp), tint = Color.White.copy(alpha = opacity))
+        EdgedIcon(if (playing) AppIcons.Pause else Icons.Default.PlayArrow, if (playing) "暫停" else "播放", 30.dp, opacity)
     }
     Slider(
         value.coerceIn(0f, 1f), onChange, onValueChangeFinished = onChangeFinished,
@@ -386,7 +400,13 @@ internal fun PlayerBar(
         modifier = Modifier.weight(1f).height(56.dp),
         thumb = { Box(Modifier.size((thickness + 8f).dp).background(Green.copy(alpha = opacity), CircleShape)) },
         track = { state ->
-            Box(Modifier.fillMaxWidth().height(thickness.dp).background(Color.White.copy(alpha = .28f * opacity), CircleShape)) {
+            Box(Modifier.fillMaxWidth().height(thickness.dp)
+                .drawBehind {
+                    val edge = 1.dp.toPx()
+                    drawRoundRect(Color.Black.copy(alpha = .35f * opacity), Offset(-edge, -edge),
+                        Size(size.width + 2 * edge, size.height + 2 * edge), CornerRadius(size.height / 2 + edge))
+                }
+                .background(Color.White.copy(alpha = .45f * opacity), CircleShape)) {
                 Box(Modifier.fillMaxWidth(state.value.coerceIn(0f, 1f)).fillMaxHeight().background(Green.copy(alpha = opacity), CircleShape))
             }
         }
