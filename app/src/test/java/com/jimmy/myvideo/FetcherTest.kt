@@ -27,6 +27,7 @@ import kotlin.random.Random
 /** The download engine against a real local web server. */
 class FetcherTest {
     @get:Rule val folder = TemporaryFolder()
+    @get:Rule val limit: org.junit.rules.Timeout = org.junit.rules.Timeout.seconds(60)
     private val server = MockWebServer()
     private val hits = ConcurrentLinkedQueue<String>()
     private val base get() = server.url("/").toString().removeSuffix("/")
@@ -151,7 +152,7 @@ class FetcherTest {
         tries.clear()
         val item = DownloadRecord(7, "t", "", kind, base + path, referer = "https://site.test/watch")
         return runBlocking {
-            Fetcher(folder.root, item, OkHttpClient.Builder().retryOnConnectionFailure(false).build(),
+            Fetcher(folder.root, item, OkHttpClient(),
                 { Http.text(it, item.referer, "", "") }, { _, _ -> }, wait, 1L).fetch()
         }
     }
