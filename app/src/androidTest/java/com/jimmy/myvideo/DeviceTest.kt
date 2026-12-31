@@ -799,6 +799,8 @@ class DeviceTest {
 
                 // Saving again keeps a name the user gave, and takes the new place.
                 BrowserStore.renameBookmark(context, address, "我的名稱")
+                // The place is held for a second against the page's own scrolling, which this looks like.
+                Thread.sleep(3000)
                 ask("scrollTo(0, 500)")
                 Thread.sleep(1500)
                 assertEquals("500", ask("Math.round(scrollY)"))

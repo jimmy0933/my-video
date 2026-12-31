@@ -22,7 +22,7 @@ data class Bookmark(
 ) {
     val detail: String get() = listOfNotNull(
         BrowserAddress.host(url), if (top > 0) "看到 $percent%" else null,
-        if (at > 0) SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.TAIWAN).format(Date(at)) else null
+        if (at > 0) SimpleDateFormat("yyyy/MM/dd", Locale.TAIWAN).format(Date(at)) else null
     ).joinToString(" · ")
 
     fun matches(search: String) = search.isBlank() || title.contains(search.trim(), true) || url.contains(search.trim(), true)
