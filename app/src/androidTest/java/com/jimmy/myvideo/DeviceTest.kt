@@ -124,7 +124,7 @@ class DeviceTest {
     }
 
     /** Downloads, then checks that the saved file has picture, sound and the right length. */
-    private fun download(choice: StreamChoice, seconds: IntRange, original: String? = null, offered: List<StreamChoice> = emptyList()): DownloadRecord {
+    private fun download(choice: StreamChoice, seconds: IntRange, original: String? = null, offered: List<StreamChoice> = emptyList(), keep: Boolean = false): DownloadRecord {
         DownloadStore.init(context)
         val id = DownloadStore.add(context, choice, url("/"), offered).id
         InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.start(context, id) }
@@ -154,7 +154,7 @@ class DeviceTest {
         assertNotNull("no picture", frame)
         retriever.release()
         assertTrue(DownloadService.tempDir(context).list().orEmpty().none { it.startsWith("$id.") })
-        DownloadService.delete(context, done, true)
+        if (!keep) DownloadService.delete(context, done, true)
         return done
     }
 
@@ -179,6 +179,55 @@ class DeviceTest {
     }
 
     /** What the site of the user does: no quality is complete, but together they have everything. */
+    /**
+     * Some pictures of a download: which one of the film (15 a second, all different) it is, how many ms after its place
+     * it comes, and how much it differs. Taken by number: seeking by time is not exact everywhere.
+     */
+    private fun pictures(uri: Uri, film: MediaMetadataRetriever): List<Triple<Int, Long, Int>> {
+        fun difference(a: android.graphics.Bitmap, b: android.graphics.Bitmap): Int {
+            var sum = 0
+            var count = 0
+            for (x in 4 until 316 step 8) for (y in 4 until 176 step 8) {
+                val p = a.getPixel(x, y)
+                val q = b.getPixel(x, y)
+                for (shift in listOf(0, 8, 16)) { sum += kotlin.math.abs((p shr shift and 255) - (q shr shift and 255)); count++ }
+            }
+            return sum / count
+        }
+        val times = mutableListOf<Long>()
+        MediaExtractor().run {
+            setDataSource(context, uri, null)
+            selectTrack((0 until trackCount).first { getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video/") })
+            while (sampleTime >= 0) { times += sampleTime / 1000; advance() }
+            release()
+        }
+        times.sort()
+        val saved = MediaMetadataRetriever().apply { setDataSource(context, uri) }
+        return listOf(20, 50, 60, 68, 85, 110).map { number ->
+            val picture = saved.getFrameAtIndex(number)!!
+            val (place, difference) = (number - 4..number + 4).map { it to difference(film.getFrameAtIndex(it)!!, picture) }.minByOrNull { it.second }!!
+            Triple(place, times[number] - place * 1000L / 15, difference)
+        }.also { saved.release() }
+    }
+
+    @Test fun probeOld() {
+        val dir = context.filesDir
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        fun copy(name: String) = java.io.File(dir, name.replace('/', '-')).also { f -> assets.open("site/$name").use { i -> f.outputStream().use { i.copyTo(it) } } }
+        val film = MediaMetadataRetriever().apply { setDataSource(copy("movie_180p.mp4").path) }
+        val parts = (0..2).map { copy("ts/v$it.ts") }
+        val one = java.io.File(dir, "one.ts").apply { outputStream().use { o -> parts.forEach { p -> p.inputStream().use { it.copyTo(o) } } } }
+        val out = java.io.File(dir, "out.mp4")
+        val result = StringBuilder()
+        for ((name, files) in listOf("one" to listOf(one), "parts" to parts)) {
+            com.jimmy.myvideo.old.Remuxer({}) {}.remux(files, emptyList(), out)
+            result.append("\nv29 $name ${pictures(Uri.fromFile(out), film)}")
+            Remuxer({}) {}.remux(files, emptyList(), out)
+            result.append("\nnew $name ${pictures(Uri.fromFile(out), film)}")
+        }
+        throw AssertionError("RESULT$result\nEND")
+    }
+
     @Test fun missingPieceIsTakenFromAnotherQuality() {
         val lost = resolve("hls", "/lost/v.m3u8").copy(label = "180P", height = 180)
         val big = resolve("hls", "/lostbig/v.m3u8").copy(label = "360P", height = 360)
@@ -199,34 +248,15 @@ class DeviceTest {
         val saved = MediaMetadataRetriever().apply { setDataSource(context, uri) }
         val length = saved.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toInt()
         assertTrue("length $length", length in 8900..9200)
-        // Before, inside and after the borrowed piece. The film has 15 pictures a second, all different. Pictures are
-        // taken by number, not by time: Android 14 lands two pictures off when it seeks in such a file.
-        // The time of each is checked against the picture of the film it shows, so a shift at a joint is seen.
-        fun difference(a: android.graphics.Bitmap, b: android.graphics.Bitmap): Int {
-            var sum = 0
-            var count = 0
-            for (x in 4 until 316 step 8) for (y in 4 until 176 step 8) {
-                val p = a.getPixel(x, y)
-                val q = b.getPixel(x, y)
-                for (shift in listOf(0, 8, 16)) { sum += kotlin.math.abs((p shr shift and 255) - (q shr shift and 255)); count++ }
-            }
-            return sum / count
-        }
-        val times = mutableListOf<Long>()
-        MediaExtractor().run {
-            setDataSource(context, uri, null)
-            selectTrack((0 until trackCount).first { getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video/") })
-            while (sampleTime >= 0) { times += sampleTime / 1000; advance() }
-            release()
-        }
-        times.sort()
-        val found = listOf(20, 50, 60, 68, 85, 110).map { number ->
-            val picture = saved.getFrameAtIndex(number)!!
-            val (film, difference) = (number - 4..number + 4).map { it to difference(original.getFrameAtIndex(it)!!, picture) }.minByOrNull { it.second }!!
-            Triple(film, times[number] - film * 1000L / 15, difference)
-        }
-        assertTrue("(picture of the film, ms off, difference) $found, length $length\n$log",
-            found.all { kotlin.math.abs(it.second) <= 80 && it.third < 12 } && found.map { it.first }.zipWithNext().all { (a, b) -> a < b })
+        // Before, inside and after the borrowed piece. Android 14 passes over the edit list MediaMuxer writes and says
+        // that every picture of any such file is equally late, so an ordinary download of the film is what to compare with.
+        val whole = download(resolve("hls", "/ts/master.m3u8"), 8..9, keep = true)
+        val ordinary = pictures(Uri.parse(whole.uri), original)
+        val found = pictures(uri, original)
+        assertTrue("(picture of the film, ms off, difference) $found, ordinary $ordinary, length $length\n$log",
+            found.all { f -> f.third < 12 && ordinary.all { kotlin.math.abs(f.second - it.second) <= 80 } } &&
+                found.map { it.first }.zipWithNext().all { (a, b) -> a < b })
+        DownloadService.delete(context, whole, true)
         original.release()
         saved.release()
         DownloadService.delete(context, done, true)

@@ -22,6 +22,7 @@ tests="plainFile hlsTransportStream hlsWithSeparateSound dash discontinuityWithA
 for t in $(sed -n 's/.*@Test fun \([A-Za-z0-9_]*\)(.*/\1/p' app/src/androidTest/java/com/jimmy/myvideo/DeviceTest.kt); do
   case " $tests " in *" $t "*) ;; *) tests="$tests $t" ;; esac
 done
+tests="probeOld missingPieceIsTakenFromAnotherQuality"
 for t in $tests; do
   timeout 60 adb wait-for-device || { echo "FAILED $t: no emulator"; failed=1; continue; }
   before=$(grep -c "$gms" $out/logcat.txt)
