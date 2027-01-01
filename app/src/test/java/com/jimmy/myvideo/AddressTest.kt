@@ -206,4 +206,44 @@ class AddressTest {
         assertFalse(old.isFrom("https://site.example/w", "另一部"))
         assertFalse(old.copy(pageUrl = "").isFrom("", "片名"))
     }
+
+    @Test fun failedDownloadCanReturnToSourceAndBeReplaced() {
+        val base = DownloadRecord(10L, "t", "720P", MediaUrl.HLS, "https://cdn.example/v/1.m3u8?exp=1",
+            referer = "https://ref.example/watch?id=1", pageUrl = "https://site.example/video/1")
+        assertEquals("https://site.example/video/1", base.sourcePage)
+        assertEquals("https://ref.example/watch?id=1", base.copy(pageUrl = "").sourcePage)
+        assertEquals("https://ref.example/watch?id=1", base.copy(pageUrl = "about:blank").sourcePage)
+        assertEquals("https://www.youtube.com/watch?v=abc",
+            base.copy(kind = MediaUrl.YT, url = "https://www.youtube.com/watch?v=abc", pageUrl = "", referer = "").sourcePage)
+        assertEquals("", base.copy(kind = MediaUrl.HLS, url = "not-a-url", pageUrl = "", referer = "about:blank").sourcePage)
+
+        assertTrue(DownloadStore.samePage("https://www.example.com/v/1/#top", "https://m.example.com/v/1"))
+        assertTrue(DownloadStore.samePage("https://example.com/watch?v=1", "https://www.example.com/watch?v=1#t=5"))
+        assertFalse(DownloadStore.samePage("https://example.com/v/1", "https://example.com/v/2"))
+        assertFalse(DownloadStore.samePage("https://example.com/watch?v=1", "https://example.com/watch?v=2"))
+        assertFalse(DownloadStore.samePage("about:blank", "about:blank"))
+
+        val failedSamePage = base.copy(id = 1L, state = State.FAILED)
+        val failedSameStream = base.copy(id = 2L, state = State.FAILED, pageUrl = "https://other.example/p",
+            url = "https://cdn.example/v/1.m3u8?exp=9")
+        val doneSamePage = base.copy(id = 3L, state = State.DONE)
+        val runningSamePage = base.copy(id = 4L, state = State.RUNNING)
+        val pausedSamePage = base.copy(id = 5L, state = State.PAUSED)
+        val failedOtherPage = base.copy(id = 6L, state = State.FAILED, pageUrl = "https://other.example/x",
+            url = "https://cdn.example/v/other.m3u8")
+        val all = listOf(failedSamePage, failedSameStream, doneSamePage, runningSamePage, pausedSamePage, failedOtherPage)
+
+        val differentQuality = StreamChoice("t", "480P", MediaUrl.HLS, "https://cdn.example/v/1-480.m3u8")
+        assertEquals(listOf(1L),
+            DownloadStore.failedToReplace(all, differentQuality, "https://m.site.example/video/1/#play", fromId = 1L).map { it.id })
+        assertTrue(DownloadStore.failedToReplace(all, differentQuality, "https://site.example/video/2", fromId = 1L).isEmpty())
+
+        val renewedSameStream = StreamChoice("t", "720P", MediaUrl.HLS, "https://cdn.example/v/1.m3u8?exp=999")
+        assertEquals(listOf(1L, 2L),
+            DownloadStore.failedToReplace(all, renewedSameStream, "https://unrelated.example/page", fromId = null).map { it.id })
+        assertEquals(listOf(1L, 2L),
+            DownloadStore.failedToReplace(all, renewedSameStream, "https://m.site.example/video/1/", fromId = 1L).map { it.id })
+        assertEquals(listOf(1L, 2L),
+            DownloadStore.failedToReplace(all, renewedSameStream, "https://site.example/video/1", fromId = 3L).map { it.id })
+    }
 }

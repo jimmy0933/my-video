@@ -36,6 +36,13 @@ data class DownloadRecord(
     /** Stands for the video in the log, which must not name it. */
     val logName get() = "影片#" + id % 100_000
 
+    /** The web page this download came from, so the user can come back to it. */
+    val sourcePage: String get() = listOf(
+        pageUrl,
+        referer,
+        url.takeIf { kind == MediaUrl.YT }.orEmpty()
+    ).firstOrNull(BrowserAddress::isWebUrl).orEmpty()
+
     fun stopped(state: State, message: String) =
         if (converting) copy(state = State.DONE, converting = false, progress = 100,
             message = "沒有完成轉檔，原本的影片仍保留" + if (message.isBlank()) "" else "：$message")
@@ -128,5 +135,33 @@ object DownloadStore {
         flow.value = flow.value.filterNot { it.id == id }
         Positions.set(context, id, 0L)
         persist(context)
+    }
+
+    /** True when two addresses point to the same web page (ignoring #fragment, trailing /, and m./www.). */
+    internal fun samePage(a: String, b: String): Boolean {
+        if (!BrowserAddress.isWebUrl(a) || !BrowserAddress.isWebUrl(b)) return false
+        fun norm(raw: String): String {
+            val clean = raw.substringBefore('#')
+            val u = runCatching { java.net.URI(clean) }.getOrNull() ?: return clean.trimEnd('/')
+            val host = (u.host ?: "").lowercase().removePrefix("www.").removePrefix("m.")
+            val path = (u.rawPath ?: "").trimEnd('/')
+            val query = u.rawQuery?.let { "?$it" }.orEmpty()
+            return "$host$path$query"
+        }
+        return norm(a) == norm(b)
+    }
+
+    /**
+     * Failed entries that a fresh download of [choice] on [pageUrl] replaces:
+     * the failed item [fromId] the user returned from (if still on that same page),
+     * plus any failed entry for the exact same stream.
+     */
+    internal fun failedToReplace(
+        items: List<DownloadRecord>, choice: StreamChoice, pageUrl: String, fromId: Long? = null
+    ): List<DownloadRecord> = items.filter { item ->
+        item.state == State.FAILED && (
+            (fromId != null && item.id == fromId && samePage(item.sourcePage, pageUrl)) ||
+            PastDownload.of(item).isSame(choice)
+        )
     }
 }

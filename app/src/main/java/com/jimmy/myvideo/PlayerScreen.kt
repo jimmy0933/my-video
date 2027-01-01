@@ -121,7 +121,7 @@ internal object Positions {
 @Composable
 fun PlayerScreen(
     item: DownloadRecord, list: List<DownloadRecord>, onItem: (DownloadRecord) -> Unit, onClose: () -> Unit,
-    message: (String) -> Unit, onExternal: (DownloadRecord) -> Unit
+    message: (String) -> Unit, onOpenPage: (String) -> Unit, onExternal: (DownloadRecord) -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as ComponentActivity
@@ -336,6 +336,7 @@ fun PlayerScreen(
         ) {
             Text(problem, color = Warm)
             Button(::convert, Modifier.padding(top = 12.dp)) { Text("轉成相容的 MP4") }
+            if (item.sourcePage.isNotBlank()) TextButton({ onOpenPage(item.sourcePage) }) { Text("回到原網頁重新下載") }
             TextButton({ onExternal(item) }) { Text("用其他播放器開啟") }
             Text("原因已記在 Log，可到「設定」複製。", color = Soft, style = MaterialTheme.typography.bodySmall)
         }
@@ -356,6 +357,8 @@ fun PlayerScreen(
             Box {
                 IconButton({ show(); menu = true }) { EdgedIcon(Icons.Default.MoreVert, "更多") }
                 DropdownMenu(menu, { menu = false }) {
+                    if (item.sourcePage.isNotBlank())
+                        DropdownMenuItem({ Text("回到原網頁") }, { menu = false; onOpenPage(item.sourcePage) })
                     DropdownMenuItem({ Text("用其他播放器開啟") }, { menu = false; onExternal(item) })
                     if (item.extension != "m4a")
                         DropdownMenuItem({ Text("轉成相容的 MP4（H.264）") }, { menu = false; convert() })

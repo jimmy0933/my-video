@@ -107,6 +107,7 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
     var picker by remember { mutableStateOf<Picker?>(null) }
     var search by remember { mutableStateOf<Job?>(null) }
     var playing by remember { mutableStateOf<DownloadRecord?>(null) }
+    var replacingFailed by remember { mutableStateOf<Long?>(null) }
     var lastPlayed by remember { mutableLongStateOf(Settings.lastPlayed(context)) }
     LaunchedEffect(playing?.id) { playing?.let { lastPlayed = it.id; Settings.setLastPlayed(context, it.id) } }
     val fullscreen = browser.fullscreen
@@ -179,15 +180,20 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
 
     Surface(Modifier.fillMaxSize(), color = Color.Black) {
         Box(Modifier.fillMaxSize()) {
+            val go = { address: String -> browser.open(address); open(Page.BROWSER) }
+            val reopen = { address: String, failedId: Long? ->
+                replacingFailed = failedId
+                playing = null
+                go(address)
+            }
             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                 BackHandler(enabled = page == Page.BROWSER && (browser.active?.isHome == false)) { browser.back() }
                 // The browser stays in place under the other pages, so nothing is reloaded.
                 BrowserScreen(browser, downloads.count { it.state == State.RUNNING || it.state == State.QUEUED }, open)
                 val back = { open(Page.BROWSER) }
-                val go = { address: String -> browser.open(address); open(Page.BROWSER) }
                 when (page) {
                     Page.BROWSER -> {}
-                    Page.DOWNLOADS -> DownloadsScreen(downloads, lastPlayed, back, { playing = it }, go)
+                    Page.DOWNLOADS -> DownloadsScreen(downloads, lastPlayed, back, { playing = it }, reopen)
                     Page.BOOKMARKS -> BookmarksScreen(back) { browser.open(it); open(Page.BROWSER) }
                     Page.HISTORY -> PagesScreen("瀏覽紀錄", { BrowserStore.history(context) }, back, go,
                         { BrowserStore.removeHistory(context, it.url) }, { BrowserStore.clearHistory(context) })
@@ -195,7 +201,8 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
                 }
             }
             playing?.let { item ->
-                PlayerScreen(item, downloads.filter { it.state == State.DONE }, { playing = it }, { playing = null }, ::message) {
+                PlayerScreen(item, downloads.filter { it.state == State.DONE }, { playing = it }, { playing = null }, ::message,
+                    { reopen(it, null) }) {
                     playing = null
                     if (!playOutside(context, it)) message("找不到可以播放的 App")
                 }
@@ -225,6 +232,9 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
                     if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED)
                         activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                    val replaced = DownloadStore.failedToReplace(downloads, choice, current.request.pageUrl, replacingFailed)
+                    replaced.forEach { DownloadService.delete(context, it, false) }
+                    if (replaced.any { it.id == replacingFailed }) replacingFailed = null
                     val item = DownloadStore.add(context, choice, current.request.pageUrl)
                     DownloadService.start(context, item.id)
                     scope.launch {
@@ -346,7 +356,8 @@ private fun QualityPicker(
 private fun ChoiceCard(
     choice: StreamChoice, downloads: List<DownloadRecord>, history: List<PastDownload>, onPick: (StreamChoice) -> Unit
 ) {
-    val listed = downloads.any { it.state != State.DONE && PastDownload.of(it).isSame(choice) }
+    val active = downloads.any { it.state != State.DONE && it.state != State.FAILED && PastDownload.of(it).isSame(choice) }
+    val failed = !active && downloads.any { it.state == State.FAILED && PastDownload.of(it).isSame(choice) }
     val past = history.firstOrNull { it.isSame(choice) }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(PanelHigh)
@@ -356,8 +367,11 @@ private fun ChoiceCard(
         Column(Modifier.weight(1f)) {
             Text(choice.label, color = Green, fontWeight = FontWeight.Bold)
             Text(choice.detail, color = Soft, style = MaterialTheme.typography.bodySmall)
-            if (listed || past != null) Text(if (listed) "已在下載清單中" else "✓ 已下載過 " + past!!.date,
-                color = Green, style = MaterialTheme.typography.labelMedium)
+            when {
+                active -> Text("已在下載清單中", color = Green, style = MaterialTheme.typography.labelMedium)
+                failed -> Text("上次下載失敗，點一下重新下載", color = Warm, style = MaterialTheme.typography.labelMedium)
+                past != null -> Text("✓ 已下載過 " + past.date, color = Green, style = MaterialTheme.typography.labelMedium)
+            }
         }
         Icon(AppIcons.Download, "下載", tint = Green)
     }

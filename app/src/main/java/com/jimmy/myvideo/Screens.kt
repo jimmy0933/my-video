@@ -58,11 +58,11 @@ private fun PageHeader(title: String, onBack: () -> Unit, actions: @Composable R
 }
 
 @Composable
-fun DownloadsScreen(items: List<DownloadRecord>, lastPlayed: Long, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String) -> Unit) {
+fun DownloadsScreen(items: List<DownloadRecord>, lastPlayed: Long, onBack: () -> Unit, onPlay: (DownloadRecord) -> Unit, onOpenPage: (String, Long?) -> Unit) {
     val context = LocalContext.current
     var deleting by remember { mutableStateOf<DownloadRecord?>(null) }
     var showPast by rememberSaveable { mutableStateOf(false) }
-    if (showPast) return PastDownloadsScreen(items, lastPlayed, { showPast = false }, onPlay, onOpenPage)
+    if (showPast) return PastDownloadsScreen(items, lastPlayed, { showPast = false }, onPlay) { onOpenPage(it, null) }
     BackHandler(onBack = onBack)
     // Drop entries whose file was deleted in another app, so the list has no dead items.
     LaunchedEffect(Unit) {
@@ -87,10 +87,12 @@ fun DownloadsScreen(items: List<DownloadRecord>, lastPlayed: Long, onBack: () ->
         LazyColumn(state = list, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(items, key = { it.id }) { item ->
                 val done = item.state == State.DONE
+                val sourcePage = item.sourcePage
+                val openSource = { onOpenPage(sourcePage, item.id.takeIf { item.state == State.FAILED }) }
                 Row(
                     Modifier.animateItem().fillMaxWidth().entry(item.id == lastPlayed)
-                        .clickable(enabled = done || item.pageUrl.isNotBlank()) {
-                            if (done) onPlay(item) else onOpenPage(item.pageUrl)
+                        .clickable(enabled = done || sourcePage.isNotBlank()) {
+                            if (done) onPlay(item) else openSource()
                         }.padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -115,9 +117,14 @@ fun DownloadsScreen(items: List<DownloadRecord>, lastPlayed: Long, onBack: () ->
                         if (item.message.isNotBlank() && item.state != State.RUNNING) Text(
                             item.message, color = if (done) Soft else Warm, maxLines = 4,
                             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                        if (item.state == State.FAILED && sourcePage.isNotBlank()) Text(
+                            "點一下回到原網頁重新下載", color = Green,
+                            style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 2.dp))
                     }
                     when (item.state) {
-                        State.DONE -> Unit
+                        State.DONE -> if (sourcePage.isNotBlank()) IconButton(openSource) {
+                            Icon(AppIcons.OpenPage, "回到原網頁", tint = Soft)
+                        }
                         State.PAUSED, State.FAILED -> IconButton({ DownloadService.start(context, item.id) }) {
                             Icon(Icons.Default.PlayArrow, "繼續", tint = Green)
                         }
@@ -210,6 +217,8 @@ private fun PastDownloadsScreen(
                         Text(if (video != null) "在下載清單中，點一下播放" else "已不在清單中，點一下開啟網頁",
                             color = if (video != null) Green else Soft, style = MaterialTheme.typography.labelSmall)
                     }
+                    if (video != null && BrowserAddress.isWebUrl(past.pageUrl))
+                        IconButton({ onOpenPage(past.pageUrl) }) { Icon(AppIcons.OpenPage, "回到原網頁", tint = Soft) }
                     IconButton({ DownloadHistory.remove(context, past.id) }) { Icon(Icons.Default.Delete, "移除紀錄", tint = Soft) }
                 }
             }
