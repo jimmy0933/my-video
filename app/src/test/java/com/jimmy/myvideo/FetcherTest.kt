@@ -39,6 +39,7 @@ class FetcherTest {
     private val tries = java.util.concurrent.ConcurrentHashMap<String, Int>()
     /** Every answer has another ETag. */
     @Volatile private var nervous = false
+    @Volatile private var custom: ((RecordedRequest) -> MockResponse?)? = null
 
     private fun reply(code: Int, data: ByteArray = ByteArray(0), type: String = "video/mp4") =
         MockResponse().setResponseCode(code).setHeader("Content-Type", type).setBody(Buffer().write(data))
@@ -47,6 +48,7 @@ class FetcherTest {
         val path = x.path!!
         val range = x.getHeader("Range")
         hits += path + " " + (range ?: "")
+        custom?.invoke(x)?.let { return it }
         val from = range?.removePrefix("bytes=")?.substringBefore('-')?.toInt() ?: 0
         return when {
             tries.merge(path, 1, Int::plus)!! <= (if (path == "/list.m3u8") minOf(dropped, dropped / 2 + 1) else dropped) ->
@@ -280,5 +282,112 @@ class FetcherTest {
             job.cancelAndJoin()
             assertTrue(path, System.nanoTime() - from < 2_000_000_000L)
         }
+    }
+
+    private fun fetchFast(path: String, progress: (Double, Long) -> Unit = { _, _ -> }): Fetched {
+        val item = DownloadRecord(7, "t", "", "hls", base + path, referer = "https://site.test/watch")
+        return runBlocking {
+            Fetcher(folder.root, item, OkHttpClient(),
+                { Http.text(it, item.referer, "", "") }, progress, { false }, 1L).fetch()
+        }
+    }
+
+    private fun playlist(count: Int, init: String? = null) =
+        ("#EXTM3U\n" + (init?.let { "#EXT-X-MAP:URI=\"$it\"\n" }.orEmpty()) +
+            (0 until count).joinToString("") { "#EXTINF:2,\np$it.ts\n" } + "#EXT-X-ENDLIST").toByteArray()
+
+    @Test fun transientPiece404RecoversOnRetry() {
+        val seen = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        custom = { req ->
+            when (val p = req.path!!) {
+                "/s25.m3u8" -> reply(200, playlist(25))
+                "/p5.ts" -> if (seen.merge(p, 1, Int::plus)!! <= 2) reply(404) else reply(200, piece(5))
+                else -> null
+            }
+        }
+        val done = fetchFast("/s25.m3u8")
+        assertEquals(0, done.skipped)
+        assertEquals(1, done.video.size)
+        assertEquals(3, seen["/p5.ts"])
+        assertArrayEquals((0 until 25).map(::piece).reduce { a, b -> a + b }, done.video.single().readBytes())
+    }
+
+    @Test fun isolatedPiece404IsSkippedAndSplitsMuxedStream() {
+        val missing = setOf("/p0.ts", "/p5.ts")
+        custom = { req ->
+            when (val p = req.path!!) {
+                "/s100.m3u8" -> reply(200, playlist(100))
+                in missing -> reply(404)
+                else -> null
+            }
+        }
+        val done = fetchFast("/s100.m3u8")
+        assertEquals(2, done.skipped)
+        assertEquals(2, done.video.size)
+        assertArrayEquals((1..4).map(::piece).reduce { a, b -> a + b }, done.video[0].readBytes())
+        assertArrayEquals((6 until 100).map(::piece).reduce { a, b -> a + b }, done.video[1].readBytes())
+    }
+
+    @Test fun tooManyConsecutivePiece404sAbort() {
+        val missing = setOf("/p5.ts", "/p6.ts", "/p7.ts", "/p8.ts")
+        custom = { req ->
+            when (req.path!!) {
+                "/s200.m3u8" -> reply(200, playlist(200))
+                in missing -> reply(404)
+                else -> null
+            }
+        }
+        val e = assertThrows(IOException::class.java) { fetchFast("/s200.m3u8") }
+        assertTrue(e.message, e.message!!.contains("404"))
+    }
+
+    @Test fun tooManyTotalPiece404sAbort() {
+        val missing = setOf("/p5.ts", "/p20.ts")
+        custom = { req ->
+            when (req.path!!) {
+                "/s50.m3u8" -> reply(200, playlist(50))
+                in missing -> reply(404)
+                else -> null
+            }
+        }
+        val e = assertThrows(IOException::class.java) { fetchFast("/s50.m3u8") }
+        assertTrue(e.message, e.message!!.startsWith("第 21/50 段") && e.message!!.contains("404"))
+    }
+
+    @Test fun fragmentedInitSegment404IsNeverSkipped() {
+        custom = { req ->
+            when (req.path!!) {
+                "/frag.m3u8" -> reply(200, playlist(50, init = "init.mp4"))
+                "/init.mp4" -> reply(404)
+                else -> null
+            }
+        }
+        val e = assertThrows(IOException::class.java) { fetchFast("/frag.m3u8") }
+        assertTrue(e.message, e.message!!.startsWith("第 1/51 段") && e.message!!.contains("404"))
+    }
+
+    @Test fun resumeAfterSkippedSegmentKeepsSplitClean() {
+        var delayed = false
+        custom = { req ->
+            when (req.path!!) {
+                "/s60.m3u8" -> reply(200, playlist(60))
+                "/p5.ts" -> reply(404)
+                "/p10.ts" -> {
+                    if (!delayed) { delayed = true; Thread.sleep(600) }
+                    reply(200, piece(10))
+                }
+                else -> null
+            }
+        }
+        assertThrows(CancellationException::class.java) {
+            fetchFast("/s60.m3u8") { d, _ -> if (d >= 10.0 / 60.0) throw CancellationException("pause") }
+        }
+        hits.clear()
+        val done = fetchFast("/s60.m3u8")
+        assertEquals(1, done.skipped)
+        assertEquals(2, done.video.size)
+        assertArrayEquals((0..4).map(::piece).reduce { a, b -> a + b }, done.video[0].readBytes())
+        assertArrayEquals((6 until 60).map(::piece).reduce { a, b -> a + b }, done.video[1].readBytes())
+        assertFalse("already downloaded pieces are kept", hits.any { it.startsWith("/p0.ts") })
     }
 }

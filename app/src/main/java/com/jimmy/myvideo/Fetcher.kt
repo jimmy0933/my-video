@@ -16,7 +16,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 
 /** Files on disk, in playing order. [audio] is empty when the sound is inside [video]. */
-data class Fetched(val video: List<File>, val audio: List<File>, val fragmented: Boolean)
+data class Fetched(val video: List<File>, val audio: List<File>, val fragmented: Boolean, val skipped: Int = 0)
 
 /**
  * Gets the media of one download into [dir]. Everything can be continued later: files by
@@ -36,7 +36,15 @@ class Fetcher(
     private fun file(suffix: String) = File(dir, item.id.toString() + "." + suffix)
     private val stateFile = file("state")
 
-    private data class Job(val file: File, val segment: Segment, val single: Boolean)
+    private data class Job(
+        val part: String,
+        val segment: Segment,
+        val single: Boolean,
+        val required: Boolean = false,
+        val splitOnSkip: Boolean = false
+    )
+
+    private data class PiecesResult(val video: List<File>, val audio: List<File>, val skipped: Int)
 
     suspend fun fetch(): Fetched {
         dir.mkdirs()
@@ -64,12 +72,20 @@ class Fetcher(
             audio = if (item.audioUrl.isBlank()) emptyList()
                 else page(item.audioUrl).let { Hls.parts(it.text, it.url) }
         }
-        val videoFiles = video.indices.map { file("v$it") }
-        val audioFiles = audio.indices.map { file("a$it") }
-        val jobs = video.flatMapIndexed { i, p -> p.segments.map { Job(videoFiles[i], it, singleVideo) } } +
-            audio.flatMapIndexed { i, p -> p.segments.map { Job(audioFiles[i], it, singleAudio) } }
-        pieces(jobs)
-        return Fetched(videoFiles, audioFiles, video.first().fragmented)
+        val muxed = audio.isEmpty()
+        val videoParts = video.indices.map { "v$it" }
+        val audioParts = audio.indices.map { "a$it" }
+        val jobs = video.flatMapIndexed { i, p ->
+            p.segments.mapIndexed { s, seg ->
+                Job(videoParts[i], seg, singleVideo, required = p.fragmented && s == 0, splitOnSkip = muxed && !p.fragmented)
+            }
+        } + audio.flatMapIndexed { i, p ->
+            p.segments.mapIndexed { s, seg ->
+                Job(audioParts[i], seg, singleAudio, required = p.fragmented && s == 0, splitOnSkip = false)
+            }
+        }
+        val result = pieces(jobs, videoParts, audioParts)
+        return Fetched(result.video, result.audio, video.first().fragmented, result.skipped)
     }
 
     private suspend fun page(url: String): Http.Page {
@@ -93,50 +109,97 @@ class Fetcher(
         else -> other
     }
 
-    private fun pause(e: IOException, attempt: Int) =
-        maxOf(minOf(attempt * retryDelay, 10_000L), ((e as? HttpStatusException)?.wait ?: 0L) * 1000L)
+    private fun pause(e: IOException, attempt: Int): Long {
+        val cap = if ((e as? HttpStatusException)?.code == 404) 3_000L else 10_000L
+        return maxOf(minOf(attempt * retryDelay, cap), ((e as? HttpStatusException)?.wait ?: 0L) * 1000L)
+    }
 
-    private suspend fun pieces(jobs: List<Job>) = coroutineScope {
+    private suspend fun pieces(jobs: List<Job>, videoParts: List<String>, audioParts: List<String>): PiecesResult = coroutineScope {
+        fun partFile(part: String, split: Int) = file(if (split == 0) part else "${part}_$split")
         // Where the last run stopped: pieces written, and the length of the file being written.
-        val signature = item.kind + jobs.size + "/" + jobs.map { it.file.name }.distinct().size
+        val signature = item.kind + jobs.size + "/" + (videoParts.size + audioParts.size)
         val saved = runCatching { JSONObject(stateFile.readText()) }.getOrNull()
             ?.takeIf { it.optString("signature") == signature }
         var done = (saved?.optInt("done") ?: 0).coerceIn(0, jobs.size)
-        if (done > 0) {
-            val last = jobs[done - 1].file
-            val length = saved!!.optLong("length")
-            if (last.length() < length || jobs.take(done).any { !it.file.isFile }) done = 0
-            else RandomAccessFile(last, "rw").use { it.setLength(length) }
+        val splits = HashMap<String, Int>()
+        saved?.optJSONObject("splits")?.let { obj ->
+            obj.keys().forEach { k -> obj.optInt(k).takeIf { it > 0 }?.let { splits[k] = it } }
         }
-        if (done < jobs.size && (done == 0 || jobs[done].file != jobs[done - 1].file)) jobs[done].file.delete()
-        val before = jobs.take(done).map { it.file }.toSet()
-        jobs.drop(done).map { it.file }.distinct().filter { it !in before }.forEach { it.delete() }
+        var skipped = saved?.optInt("skipped") ?: 0
+        var needSplit = saved?.optBoolean("needSplit") ?: false
+        var lastFile: File? = null
+        if (done > 0) {
+            val lastName = saved!!.optString("last")
+            val last = if (lastName.isNotEmpty()) File(dir, lastName)
+                else partFile(jobs[done - 1].part, splits[jobs[done - 1].part] ?: 0)
+            val length = saved.optLong("length")
+            if (!last.isFile || last.length() < length ||
+                (skipped == 0 && jobs.take(done).map { it.part }.distinct().any { !partFile(it, 0).isFile })) {
+                done = 0
+                splits.clear()
+                skipped = 0
+                needSplit = false
+            } else {
+                RandomAccessFile(last, "rw").use { it.setLength(length) }
+                lastFile = last
+            }
+        }
+        val doneParts = jobs.take(done).map { it.part }.toSet()
+        for (part in videoParts + audioParts) {
+            val maxKept = if (part in doneParts) (splits[part] ?: 0) else -1
+            if (maxKept < 0) partFile(part, 0).delete()
+            val prefix = "${item.id}.${part}_"
+            dir.listFiles { f -> f.name.startsWith(prefix) }.orEmpty().forEach { f ->
+                val idx = f.name.removePrefix(prefix).toIntOrNull()
+                if (idx == null || idx > maxKept) f.delete()
+            }
+        }
 
-        var bytes = jobs.map { it.file }.distinct().sumOf { it.length() }
+        var bytes = doneParts.sumOf { part ->
+            (0..(splits[part] ?: 0)).sumOf { partFile(part, it).takeIf(File::isFile)?.length() ?: 0L }
+        }
         var reported = 0L
         val ahead = ArrayDeque<Pair<File, Deferred<Result<Unit>>>>()
         var next = done
+        val maxSkips = maxSkips(jobs.size)
+        var streak = 0
         // Replaced in one step: half a file, when Android ends the app right here, would mean starting all over.
         val newState = file("state.new")
         fun save() {
-            newState.writeText(JSONObject().put("signature", signature).put("done", done)
-                .put("length", if (done > 0) jobs[done - 1].file.length() else 0L).toString())
+            val splitsJson = JSONObject()
+            splits.forEach { (k, v) -> if (v > 0) splitsJson.put(k, v) }
+            newState.writeText(
+                JSONObject()
+                    .put("signature", signature)
+                    .put("done", done)
+                    .put("length", lastFile?.length() ?: 0L)
+                    .put("last", lastFile?.name.orEmpty())
+                    .put("skipped", skipped)
+                    .put("splits", splitsJson)
+                    .put("needSplit", needSplit)
+                    .toString()
+            )
             if (!newState.renameTo(stateFile)) throw IOException("無法儲存下載進度")
         }
 
         try {
             while (done < jobs.size) {
                 currentCoroutineContext().ensureActive()
+                if (done > 0 && jobs[done - 1].part != jobs[done].part) needSplit = false
                 val job = jobs[done]
                 if (job.single) {
+                    val target = partFile(job.part, 0)
                     // A whole track in one file can be gigabytes: continue it by Range instead.
-                    val part = File(dir, job.file.name + ".single")
+                    val part = File(dir, target.name + ".single")
                     downloadFile(job.segment.url, part) { have, total ->
                         onProgress((done + if (total > 0) have.toDouble() / total else 0.0) / jobs.size, bytes + have)
                     }
-                    job.file.delete()
-                    if (!part.renameTo(job.file)) throw IOException("無法儲存暫存檔")
-                    bytes += job.file.length()
+                    target.delete()
+                    if (!part.renameTo(target)) throw IOException("無法儲存暫存檔")
+                    lastFile = target
+                    streak = 0
+                    needSplit = false
+                    bytes += target.length()
                     done++
                     next = done
                     save()
@@ -151,14 +214,32 @@ class Fetcher(
                     next++
                 }
                 val (piece, work) = ahead.removeFirst()
-                try {
-                    work.await().getOrThrow()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    throw IOException("第 " + (done + 1) + "/" + jobs.size + " 段下載失敗：" + e.message, e)
+                val error = work.await().exceptionOrNull()
+                if (error != null) {
+                    piece.delete()
+                    if (error is CancellationException) throw error
+                    val is404 = (error as? HttpStatusException)?.code == 404
+                    if (is404 && !job.required && skipped + 1 <= maxSkips && streak + 1 <= MAX_CONSECUTIVE_SKIPS) {
+                        skipped++
+                        streak++
+                        val curFile = partFile(job.part, splits[job.part] ?: 0)
+                        if (job.splitOnSkip && curFile.isFile && curFile.length() > 0L) needSplit = true
+                        AppLog.log("下載", "略過 " + item.logName + " 第 " + (done + 1) + "/" + jobs.size + " 段（HTTP 404）")
+                        done++
+                        if (done == jobs.size) onProgress(1.0, bytes)
+                        continue
+                    }
+                    throw IOException("第 " + (done + 1) + "/" + jobs.size + " 段下載失敗：" + error.message, error)
                 }
-                append(piece, job.file)
+                streak = 0
+                if (needSplit && job.splitOnSkip) {
+                    val cur = splits[job.part] ?: 0
+                    if (partFile(job.part, cur).let { it.isFile && it.length() > 0L }) splits[job.part] = cur + 1
+                    needSplit = false
+                }
+                val target = partFile(job.part, splits[job.part] ?: 0)
+                append(piece, target)
+                lastFile = target
                 bytes += piece.length()
                 piece.delete()
                 done++
@@ -169,6 +250,14 @@ class Fetcher(
                     onProgress(done.toDouble() / jobs.size, bytes)
                 }
             }
+            if (done == jobs.size && lastFile != null && streak > 0) save()
+            fun collect(parts: List<String>) = parts.flatMap { part ->
+                (0..(splits[part] ?: 0)).map { partFile(part, it) }.filter { it.isFile && it.length() > 0L }
+            }
+            val vFiles = collect(videoParts)
+            val aFiles = collect(audioParts)
+            if (vFiles.isEmpty()) throw IOException("沒有可下載的影片片段")
+            PiecesResult(vFiles, aFiles, skipped)
         } finally {
             ahead.forEach { it.second.cancel() }
         }
@@ -241,10 +330,11 @@ class Fetcher(
                 return
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
-                if ((e as? HttpStatusException)?.permanent == true || isDiskFull(e)) throw e
+                val status = (e as? HttpStatusException)?.code
+                if (((e as? HttpStatusException)?.permanent == true && status != 404) || isDiskFull(e)) throw e
                 // Changing between Wi-Fi and mobile data takes a while: more patience than with a bad answer.
                 if (e !is HttpStatusException && waitForNetwork()) attempt = 0
-                else if (++attempt >= tries(e, 4)) throw e
+                else if (++attempt >= if (status == 404) PIECE_404_TRIES else tries(e, 4)) throw e
                 delay(pause(e, attempt))
             }
         }
@@ -379,6 +469,12 @@ class Fetcher(
 
     companion object {
         private const val PARALLEL = 4
+        private const val PIECE_404_TRIES = 3
+        private const val MIN_SKIP_SEGMENTS = 20
+        private const val MAX_CONSECUTIVE_SKIPS = 3
+
+        /** At most 2% of segments may be missing (and none on short streams under 20 segments). */
+        internal fun maxSkips(total: Int): Int = if (total < MIN_SKIP_SEGMENTS) 0 else maxOf(1, total * 2 / 100)
 
         /** The way to the server broke; it did not give a wrong answer. */
         fun connectionLost(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(5).any {

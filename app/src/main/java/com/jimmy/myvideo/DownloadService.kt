@@ -186,6 +186,8 @@ class DownloadService : Service() {
                 { waitForNetwork(item.id) }
             ).fetch()
             checkActive()
+            val skippedNote = if (fetched.skipped > 0) "已略過 ${fetched.skipped} 個損毀片段" else ""
+            fun joinNote(vararg parts: String) = parts.filter(String::isNotEmpty).joinToString("；")
             if (item.kind == MediaUrl.FILE || (item.kind == MediaUrl.YT && fetched.audio.isEmpty())) {
                 result = fetched.video.single()
                 val audioOnly = item.extension == "m4a"
@@ -197,7 +199,7 @@ class DownloadService : Service() {
                 status("整理成 MP4", 90, size)
                 val remuxer = Remuxer(checkActive) { status("整理成 MP4", 90 + (it * 6).toInt()) }
                 try {
-                    note = remuxer.remux(fetched.video, fetched.audio, merged)
+                    note = joinNote(remuxer.remux(fetched.video, fetched.audio, merged), skippedNote)
                     mergedOk.writeText(note)
                 } catch (e: CancellationException) {
                     throw e
@@ -221,15 +223,17 @@ class DownloadService : Service() {
                         merged.delete()
                         false
                     }
-                    if (converted) mergedOk.writeText(note)
-                    else {
+                    if (converted) {
+                        note = joinNote(note, skippedNote)
+                        mergedOk.writeText(note)
+                    } else {
                         // One plain stream with its own sound can still be saved as it is.
                         if (fetched.audio.isNotEmpty() || fetched.video.size > 1)
                             throw IOException("影片已下載，但手機無法合併這種格式：" + e.message, e)
                         result = fetched.video.single()
                         extension = MediaUrl.realExtension(result) ?: if (fetched.fragmented) "mp4" else "ts"
                         verify(result)
-                        note = "無法整理成標準 MP4，已保留原始串流，部分播放器可能打不開"
+                        note = joinNote("無法整理成標準 MP4，已保留原始串流，部分播放器可能打不開", skippedNote)
                     }
                 }
                 // Free the pieces before the copy to the download folder needs space.
@@ -257,7 +261,7 @@ class DownloadService : Service() {
         }
         DownloadHistory.add(this, item.copy(bytes = size))
         Fetcher.deleteAll(dir, item.id)
-        AppLog.log("下載", "完成 " + Sizes.label(size) + " " + item.logName)
+        AppLog.log("下載", "完成 " + Sizes.label(size) + " " + item.logName + if (note.isNotBlank()) "（$note）" else "")
         notifications.notify(10_000 + (item.id % 100_000L).toInt(),
             Notification.Builder(this, DONE_CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("下載完成").setContentText(item.title).setAutoCancel(true)
