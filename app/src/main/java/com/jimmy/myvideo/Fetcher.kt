@@ -32,9 +32,13 @@ class Fetcher(
     /** Returns once the phone has a network; false = it had one all the time, so that was not the problem. */
     private val waitForNetwork: suspend () -> Boolean = { false },
     private val retryDelay: Long = 1500L,
-    private val retryClient: OkHttpClient? = null
+    private val retryClient: OkHttpClient? = null,
+    /** In front of the names of all files, so that two sources of one download never mix. */
+    private val prefix: String = "",
+    /** Leave out a few pieces the server does not have, instead of failing. */
+    private val maySkip: Boolean = true
 ) {
-    private fun file(suffix: String) = File(dir, item.id.toString() + "." + suffix)
+    private fun file(suffix: String) = File(dir, item.id.toString() + "." + prefix + suffix)
     private val stateFile = file("state")
     private val flaky = java.util.concurrent.atomic.AtomicBoolean(false)
     private val loggedInitialDiag = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -156,9 +160,9 @@ class Fetcher(
         for (part in videoParts + audioParts) {
             val maxKept = if (part in doneParts) (splits[part] ?: 0) else -1
             if (maxKept < 0) partFile(part, 0).delete()
-            val prefix = "${item.id}.${part}_"
-            dir.listFiles { f -> f.name.startsWith(prefix) }.orEmpty().forEach { f ->
-                val idx = f.name.removePrefix(prefix).toIntOrNull()
+            val start = file(part).name + "_"
+            dir.listFiles { f -> f.name.startsWith(start) }.orEmpty().forEach { f ->
+                val idx = f.name.removePrefix(start).toIntOrNull()
                 if (idx == null || idx > maxKept) f.delete()
             }
         }
@@ -229,7 +233,7 @@ class Fetcher(
                     piece.delete()
                     if (error is CancellationException) throw error
                     val is404 = (error as? HttpStatusException)?.code == 404
-                    if (is404 && !job.required && skipped + 1 <= maxSkips && streak + 1 <= MAX_CONSECUTIVE_SKIPS) {
+                    if (maySkip && is404 && !job.required && skipped + 1 <= maxSkips && streak + 1 <= MAX_CONSECUTIVE_SKIPS) {
                         skipped++
                         streak++
                         val curFile = partFile(job.part, splits[job.part] ?: 0)

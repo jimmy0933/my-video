@@ -486,4 +486,129 @@ class FetcherTest {
         assertEquals(1, maxActiveLate.get())
         assertArrayEquals((0 until 12).map(::piece).reduce { a, b -> a + b }, done.video.single().readBytes())
     }
+
+    private fun sources(item: DownloadRecord, switched: MutableList<String> = mutableListOf(),
+        accept: (DownloadRecord, Fetched) -> Unit = { _, _ -> }, progress: (Double) -> Unit = {}) =
+        Sources(folder.root, item, { source, prefix, maySkip ->
+            Fetcher(folder.root, source, OkHttpClient(), { Http.text(it, source.referer, "", "") }, { d, _ -> progress(d) },
+                { false }, 1L, prefix = prefix, maySkip = maySkip)
+        }, accept, { switched += it.label })
+
+    /** 720P (25 pieces) lacks [missing]; 480P has other pieces of its own, and there is a plain file. */
+    private fun incomplete(missing: Set<Int>, other480: Boolean = true, file: Boolean = true): DownloadRecord {
+        custom = { req ->
+            val path = req.path!!
+            when {
+                path == "/720.m3u8" -> reply(200, playlist(25))
+                path == "/480.m3u8" -> reply(200, playlist(25).toString(Charsets.UTF_8).replace("p", "q").toByteArray())
+                path.startsWith("/q") -> if (!other480 && path == "/q9.ts") reply(404)
+                    else reply(200, piece(100 + path.removePrefix("/q").removeSuffix(".ts").toInt()))
+                path in missing.map { "/p$it.ts" } -> reply(404)
+                path == "/movie.mp4" && !file -> reply(404)
+                else -> null
+            }
+        }
+        val site = "https://site.test/watch"
+        return DownloadRecord(7, "t", "720P", "hls", "$base/720.m3u8", referer = site, alternates = listOf(
+            Alternate("480P", "hls", "$base/480.m3u8", referer = site), Alternate("240P", "file", "$base/movie.mp4", referer = site)))
+    }
+
+    private val whole720 get() = (0 until 25).map(::piece).reduce { a, b -> a + b }
+    private val whole480 get() = (100 until 125).map(::piece).reduce { a, b -> a + b }
+
+    @Test fun completeVideoStaysWithThePickedSource() {
+        val (used, done) = runBlocking { sources(incomplete(emptySet())).fetch() }
+        assertEquals("720P", used.label)
+        assertArrayEquals(whole720, done.video.single().readBytes())
+        assertTrue(hits.none { it.startsWith("/480") || it.startsWith("/movie") })
+    }
+
+    @Test fun missingPiecesAreTakenFromAnotherSource() {
+        val switched = mutableListOf<String>()
+        val item = incomplete(setOf(5, 7, 13, 14, 15))
+        val (used, done) = runBlocking { sources(item, switched).fetch() }
+        assertEquals("480P", used.label)
+        assertEquals(listOf("480P"), switched)
+        assertEquals(0, done.skipped)
+        assertArrayEquals("nothing of the first quality in it", whole480, done.video.single().readBytes())
+        assertEquals("480P", sources(item).current.label)
+        Fetcher.deleteAll(folder.root, 7)
+        assertEquals(emptyList<String>(), folder.root.list().orEmpty().toList())
+    }
+
+    @Test fun refusedSourceMovesOnToTheFile() {
+        val (used, done) = runBlocking { sources(incomplete(setOf(5), other480 = false)).fetch() }
+        assertEquals("file", used.kind)
+        assertArrayEquals(movie, done.video.single().readBytes())
+    }
+
+    @Test fun piecesAreLeftOutOnlyWhenNoSourceIsComplete() {
+        val (used, done) = runBlocking { sources(incomplete(setOf(5), other480 = false, file = false)).fetch() }
+        assertEquals("720P", used.label)
+        assertEquals(1, done.skipped)
+        assertEquals(2, done.video.size)
+    }
+
+    @Test fun wrongFileIsNotTaken() {
+        val (used, _) = runBlocking {
+            sources(incomplete(setOf(5), other480 = false), accept = { _, _ -> throw IOException("長度不同") }).fetch()
+        }
+        assertEquals("720P", used.label)
+        assertTrue(folder.root.list().orEmpty().none { "alt" in it })
+    }
+
+    @Test fun nothingWorksSaysSoAndBeginsAgainLater() {
+        val item = incomplete((5..12).toSet(), other480 = false, file = false)
+        val e = assertThrows(IOException::class.java) { runBlocking { sources(item).fetch() } }
+        assertTrue(e.message, "404" in e.message!! && "另外 2 個來源" in e.message!!)
+        incomplete((5..12).toSet())
+        assertEquals("480P", runBlocking { sources(item).fetch() }.first.label)
+    }
+
+    @Test fun pausedOtherSourceContinues() {
+        val item = incomplete(setOf(2))
+        val slow = custom!!
+        custom = { if (it.path == "/q12.ts") Thread.sleep(600); slow(it) }
+        assertThrows(CancellationException::class.java) {
+            runBlocking { sources(item, progress = { if (it > .4) throw CancellationException("pause") }).fetch() }
+        }
+        hits.clear()
+        val (used, done) = runBlocking { sources(item).fetch() }
+        assertEquals("480P", used.label)
+        assertArrayEquals(whole480, done.video.single().readBytes())
+        assertTrue(hits.toString(), hits.none { it.startsWith("/720") || it.startsWith("/q0.ts") })
+    }
+
+    @Test fun outageIsNoReasonForAnotherSource() {
+        val item = incomplete(emptySet())
+        custom = { if (it.path == "/720.m3u8") MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) else null }
+        assertThrows(IOException::class.java) { runBlocking { sources(item).fetch() } }
+        assertEquals("720P", sources(item).current.label)
+        assertTrue(hits.none { it.startsWith("/480") })
+    }
+
+    @Test fun otherSourcesOfTheSameVideo() {
+        fun hls(height: Int, name: String, seconds: Double = 1800.0, host: String = "hls.cdn.test") =
+            StreamChoice("t", "${height}P", "hls", "https://$host/1/2/$name/index.m3u8?k=1", height = height, seconds = seconds)
+        fun file(height: Int, name: String) =
+            StreamChoice("t", "${height}P", "file", "https://dl.cdn.test/1/2/$name.mp4?k=2", height = height)
+        val picked = hls(720, "12345678-720p.mp4")
+        val same = listOf(file(720, "12345678-720p"), hls(480, "12345678-480p.mp4", 1800.4), hls(1080, "12345678-1080p.mp4"),
+            file(240, "12345678-240p"))
+        val others = listOf(hls(720, "87654321-720p.mp4", 1810.0), file(720, "87654321-720p"), file(720, "clip_1280x720"),
+            hls(720, "x", host = "ads.test"))
+        assertEquals(same.map { it.url }, Alternate.among(others + same.reversed() + picked, picked).map { it.url })
+        // From the file to the stream as well.
+        assertEquals(3, Alternate.among(same + others + picked, same[0]).count { it.kind == "hls" })
+        // A folder by month says nothing about the video.
+        val a = StreamChoice("t", "", "file", "https://a.test/202612/one.mp4")
+        assertTrue(Alternate.among(listOf(a.copy(url = "https://a.test/202612/two.mp4")), a).isEmpty())
+    }
+
+    @Test fun otherSourcesAreKeptInTheList() {
+        val item = incomplete(emptySet()).copy(seconds = 50.5)
+        assertEquals(item, DownloadRecord.fromJson(org.json.JSONObject(item.toJson().toString())))
+        val old = item.toJson().apply { remove("alternates"); remove("seconds") }
+        assertEquals(item.copy(seconds = 0.0, alternates = emptyList()), DownloadRecord.fromJson(old))
+    }
 }

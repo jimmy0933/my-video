@@ -31,7 +31,11 @@ data class DownloadRecord(
     val bytes: Long = 0L,
     val uri: String = "",
     /** A finished video is being converted; when that stops early, the video itself is kept. */
-    val converting: Boolean = false
+    val converting: Boolean = false,
+    /** Length of the video as its playlist says; 0 = unknown. */
+    val seconds: Double = 0.0,
+    /** Tried in this order when [url] turns out to be incomplete. */
+    val alternates: List<Alternate> = emptyList()
 ) {
     /** Stands for the video in the log, which must not name it. */
     val logName get() = "影片#" + id % 100_000
@@ -54,6 +58,7 @@ data class DownloadRecord(
         .put("origin", origin).put("userAgent", userAgent).put("pageUrl", pageUrl).put("folder", folder)
         .put("state", state.name).put("message", message).put("progress", progress)
         .put("bytes", bytes).put("uri", uri).put("converting", converting)
+        .put("seconds", seconds).put("alternates", JSONArray().also { a -> alternates.forEach { a.put(it.toJson()) } })
 
     companion object {
         fun fromJson(j: JSONObject) = DownloadRecord(
@@ -63,7 +68,10 @@ data class DownloadRecord(
             j.optString("origin"), j.optString("userAgent"), j.optString("pageUrl"), j.optString("folder"),
             State.entries.firstOrNull { it.name == j.optString("state") } ?: State.PAUSED,
             j.optString("message"), j.optInt("progress"), j.optLong("bytes"), j.optString("uri"),
-            j.optBoolean("converting")
+            j.optBoolean("converting"), j.optDouble("seconds", 0.0),
+            j.optJSONArray("alternates").let { a ->
+                (0 until (a?.length() ?: 0)).mapNotNull { i -> a!!.optJSONObject(i)?.let(Alternate::fromJson) }
+            }
         )
     }
 }
@@ -107,14 +115,18 @@ object DownloadStore {
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, array.toString()).apply()
     }
 
+    /** [offered]: everything found together with [choice]. */
     @Synchronized
-    fun add(context: Context, choice: StreamChoice, pageUrl: String): DownloadRecord {
+    fun add(context: Context, choice: StreamChoice, pageUrl: String, offered: List<StreamChoice> = emptyList()): DownloadRecord {
+        val others = Alternate.among(offered, choice)
         val item = DownloadRecord(
             id = System.currentTimeMillis() * 1000 + Random.nextInt(1000),
             title = choice.title, label = choice.label, kind = choice.kind, url = choice.url,
             audioUrl = choice.audioUrl, videoTrack = choice.videoTrack, audioTrack = choice.audioTrack,
             extension = choice.extension, referer = choice.referer, origin = choice.origin,
-            userAgent = choice.userAgent, pageUrl = pageUrl, folder = Settings.folder(context)
+            userAgent = choice.userAgent, pageUrl = pageUrl, folder = Settings.folder(context),
+            seconds = choice.seconds.takeIf { it > 0 } ?: others.maxOfOrNull { it.seconds } ?: 0.0,
+            alternates = others.map(Alternate::of)
         )
         flow.value = listOf(item) + flow.value
         persist(context)

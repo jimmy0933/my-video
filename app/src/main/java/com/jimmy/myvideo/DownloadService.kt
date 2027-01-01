@@ -176,25 +176,46 @@ class DownloadService : Service() {
             throw IOException(e.message + "；按「繼續」會重新下載", e)
         }
 
+        // The picked address may be incomplete on the server; then the same video comes from another one.
+        var working = "下載中"
+        val sources = Sources(dir, item, { source, prefix, maySkip ->
+            Fetcher(dir, source, Http.client,
+                { Http.text(it, source.referer, source.origin, source.userAgent) },
+                { done, bytes -> status(working, (done * 90).toInt(), bytes) },
+                { waitForNetwork(item.id) },
+                retryClient = Http.freshClient, prefix = prefix, maySkip = maySkip)
+        }, { source, fetched ->
+            // A plain file was only matched by its name: make sure that it is this video, and all of it.
+            if (source.kind == MediaUrl.FILE) fetched.video.single().let { file ->
+                Remuxer(checkActive) {}.verify(file)
+                val seconds = MediaCheck.seconds(this, android.net.Uri.fromFile(file))
+                if (seconds > 0 && item.seconds > 0 && !Resolver.sameLength(seconds, item.seconds))
+                    throw IOException("長度不同（" + Sizes.time(seconds) + "），不是同一部影片")
+            }
+        }, { source ->
+            working = if (source.url == item.url && source.videoTrack == item.videoTrack) "下載中" else "下載中（改用 " + source.label + "）"
+            status(working, 0, 0L)
+        })
+        var used = sources.current
+
         var result = merged
         var extension = "mp4"
         var note = ""
         if (!mergedOk.isFile || !merged.isFile) {
             val fetched = if (item.kind == MediaUrl.YT) {
                 YouTube.download(this, item, dir) { done, bytes -> status("下載中", (done * 90).toInt(), bytes) }
-            } else Fetcher(dir, item, Http.client,
-                { Http.text(it, item.referer, item.origin, item.userAgent) },
-                { done, bytes -> status("下載中", (done * 90).toInt(), bytes) },
-                { waitForNetwork(item.id) },
-                retryClient = Http.freshClient
-            ).fetch()
+            } else sources.fetch().also { used = it.first }.second
             checkActive()
             val skippedNote = if (fetched.skipped > 0) "已略過 ${fetched.skipped} 個損毀片段" else ""
             fun joinNote(vararg parts: String) = parts.filter(String::isNotEmpty).joinToString("；")
-            if (item.kind == MediaUrl.FILE || (item.kind == MediaUrl.YT && fetched.audio.isEmpty())) {
+            val switched = used.url != item.url || used.videoTrack != item.videoTrack
+            val sourceNote = if (switched) item.label + " 在網站上不完整，已改用 " + used.label +
+                (if (used.kind == MediaUrl.FILE) " 檔案" else "") else ""
+            if (used.kind == MediaUrl.FILE || (used.kind == MediaUrl.YT && fetched.audio.isEmpty())) {
+                note = sourceNote
                 result = fetched.video.single()
-                val audioOnly = item.extension == "m4a"
-                extension = if (audioOnly) "m4a" else MediaUrl.realExtension(result) ?: item.extension
+                val audioOnly = used.extension == "m4a"
+                extension = if (audioOnly) "m4a" else MediaUrl.realExtension(result) ?: used.extension
                 verify(result, allowAudioOnly = audioOnly)
             } else {
                 val size = (fetched.video + fetched.audio).sumOf { it.length() }
@@ -202,7 +223,7 @@ class DownloadService : Service() {
                 status("整理成 MP4", 90, size)
                 val remuxer = Remuxer(checkActive) { status("整理成 MP4", 90 + (it * 6).toInt()) }
                 try {
-                    note = joinNote(remuxer.remux(fetched.video, fetched.audio, merged), skippedNote)
+                    note = joinNote(remuxer.remux(fetched.video, fetched.audio, merged), skippedNote, sourceNote)
                     mergedOk.writeText(note)
                 } catch (e: CancellationException) {
                     throw e
@@ -227,7 +248,7 @@ class DownloadService : Service() {
                         false
                     }
                     if (converted) {
-                        note = joinNote(note, skippedNote)
+                        note = joinNote(note, skippedNote, sourceNote)
                         mergedOk.writeText(note)
                     } else {
                         // One plain stream with its own sound can still be saved as it is.
@@ -236,7 +257,7 @@ class DownloadService : Service() {
                         result = fetched.video.single()
                         extension = MediaUrl.realExtension(result) ?: if (fetched.fragmented) "mp4" else "ts"
                         verify(result)
-                        note = joinNote("無法整理成標準 MP4，已保留原始串流，部分播放器可能打不開", skippedNote)
+                        note = joinNote("無法整理成標準 MP4，已保留原始串流，部分播放器可能打不開", skippedNote, sourceNote)
                     }
                 }
                 // Free the pieces before the copy to the download folder needs space.
@@ -260,9 +281,9 @@ class DownloadService : Service() {
             return
         }
         DownloadStore.patch(this, item.id) {
-            it.copy(state = State.DONE, progress = 100, message = note, bytes = size, uri = uri.toString())
+            it.copy(state = State.DONE, progress = 100, message = note, bytes = size, uri = uri.toString(), label = used.label)
         }
-        DownloadHistory.add(this, item.copy(bytes = size))
+        DownloadHistory.add(this, used.copy(bytes = size))
         Fetcher.deleteAll(dir, item.id)
         AppLog.log("下載", "完成 " + Sizes.label(size) + " " + item.logName + if (note.isNotBlank()) "（$note）" else "")
         notifications.notify(10_000 + (item.id % 100_000L).toInt(),

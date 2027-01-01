@@ -161,11 +161,14 @@ class BrowserTab(
     /** When the current page was asked for: anything newer already belongs to it. */
     @Volatile private var requestedAt = 0L
     private var startedAt = 0L
+    /** Media the page itself could not get; only the first few are logged. */
+    private var missing = 0
 
     private fun forget() {
         val now = System.currentTimeMillis()
         val since = if (requestedAt > startedAt) requestedAt else now
         startedAt = now
+        missing = 0
         // Requests are seen on another thread, possibly before the page start is reported.
         sources.values.removeAll { it.seenAt < since }
         sourceCount = sources.size
@@ -359,6 +362,15 @@ class BrowserTab(
                 if (request.method == "GET" && !request.isForMainFrame)
                     MediaUrl.kind(address)?.let { add(address, it, "", agent, request.requestHeaders) }
                 return null
+            }
+
+            /** Tells whether the web player misses the same pieces as a download does. */
+            override fun onReceivedHttpError(v: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                if ((response.statusCode == 404 || response.statusCode == 410) && !request.isForMainFrame &&
+                    Regex("(?i)\\.(ts|m4s|m3u8|mpd|mp4)$").containsMatchIn(request.url.path.orEmpty()) && missing++ < 5)
+                    AppLog.log("診斷", "網頁播放器也收到 HTTP " + response.statusCode + " " +
+                        request.url.path.orEmpty().substringAfterLast('.') + " server=" +
+                        response.responseHeaders?.entries?.firstOrNull { it.key.equals("Server", true) }?.value.orEmpty().take(40))
             }
 
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {

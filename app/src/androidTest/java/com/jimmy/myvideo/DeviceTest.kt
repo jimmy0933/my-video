@@ -35,6 +35,12 @@ class DeviceTest {
                     val path = request.path!!.substringBefore('?')
                     if (path == "/go") return MockResponse().setResponseCode(302)
                         .setHeader("Location", java.net.URLDecoder.decode(request.path!!.substringAfter('?'), "UTF-8"))
+                    // A quality of which the server has lost a piece.
+                    if (path.startsWith("/lost/")) return if (path.endsWith("/v.m3u8")) MockResponse()
+                        .setHeader("Content-Type", "application/vnd.apple.mpegurl")
+                        .setBody(assets.open("site/ts/v.m3u8").use { it.readBytes() }.toString(Charsets.UTF_8))
+                    else if (path.endsWith("v1.ts")) MockResponse().setResponseCode(404)
+                    else MockResponse().setBody(Buffer().write(assets.open("site/ts/" + path.substringAfterLast('/')).readBytes()))
                     if (path == "/slow.png") return MockResponse().setResponseCode(404).setHeadersDelay(15, java.util.concurrent.TimeUnit.SECONDS)
                     val data = runCatching { assets.open("site$path").readBytes() }.getOrNull()
                         ?: return MockResponse().setResponseCode(404)
@@ -116,9 +122,9 @@ class DeviceTest {
     }
 
     /** Downloads, then checks that the saved file has picture, sound and the right length. */
-    private fun download(choice: StreamChoice, seconds: IntRange, original: String? = null): DownloadRecord {
+    private fun download(choice: StreamChoice, seconds: IntRange, original: String? = null, offered: List<StreamChoice> = emptyList()): DownloadRecord {
         DownloadStore.init(context)
-        val id = DownloadStore.add(context, choice, url("/")).id
+        val id = DownloadStore.add(context, choice, url("/"), offered).id
         InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.start(context, id) }
         val done = waitFor("下載完成") {
             DownloadStore.get(id)!!.takeIf { it.state == State.DONE || it.state == State.FAILED }
@@ -160,6 +166,28 @@ class DeviceTest {
         val choice = resolve("hls", "/ts/master.m3u8")
         assertEquals("180P", choice.label)
         download(choice, 8..9)
+    }
+
+    @Test fun incompleteQualityIsReplacedByAnother() {
+        val complete = resolve("hls", "/ts/master.m3u8")
+        val lost = resolve("hls", "/lost/v.m3u8").copy(label = "720P", height = 720)
+        val done = download(lost, 8..9, offered = listOf(lost, complete))
+        assertEquals("180P", done.label)
+        assertTrue(done.message, "已改用 180P" in done.message)
+    }
+
+    @Test fun incompleteQualityIsReplacedByTheFile() {
+        val file = resolve("file", "/movie_180p.mp4").let { it.copy(url = it.url + "?a=1") }
+        val lost = resolve("hls", "/lost/v.m3u8").copy(label = "720P", height = 720)
+        val item = Alternate.of(file)
+        DownloadStore.init(context)
+        val id = DownloadStore.add(context, lost, url("/")).id
+        DownloadStore.patch(context, id) { it.copy(alternates = listOf(item)) }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.start(context, id) }
+        val done = waitFor("下載完成") { DownloadStore.get(id)!!.takeIf { it.state == State.DONE || it.state == State.FAILED } }
+        assertEquals(done.message, State.DONE, done.state)
+        assertTrue(done.message, "已改用 180P 檔案" in done.message)
+        DownloadService.delete(context, done, true)
     }
 
     @Test fun hlsWithSeparateSound() {

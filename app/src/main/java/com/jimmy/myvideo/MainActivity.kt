@@ -235,7 +235,7 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
                     val replaced = DownloadStore.failedToReplace(downloads, choice, current.request.pageUrl, replacingFailed)
                     replaced.forEach { DownloadService.delete(context, it, false) }
                     if (replaced.any { it.id == replacingFailed }) replacingFailed = null
-                    val item = DownloadStore.add(context, choice, current.request.pageUrl)
+                    val item = DownloadStore.add(context, choice, current.request.pageUrl, current.result?.choices.orEmpty())
                     DownloadService.start(context, item.id)
                     scope.launch {
                         snackbar.currentSnackbarData?.dismiss()
