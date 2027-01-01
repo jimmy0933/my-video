@@ -130,8 +130,10 @@ class DownloadService : Service() {
                 throw e
             } catch (e: Throwable) {
                 AppLog.error("下載", "失敗 " + item.logName, e)
-                val reason = if (Fetcher.isDiskFull(e)) "手機儲存空間不足，請清出空間後按「繼續」"
+                val baseReason = if (Fetcher.isDiskFull(e)) "手機儲存空間不足，請清出空間後按「繼續」"
                     else e.message ?: "下載中斷"
+                val reason = if (item.kind == MediaUrl.HLS && ("HTTP 404" in baseReason || "HTTP 410" in baseReason) &&
+                    "MP4" !in baseReason) "$baseReason（可回到原網頁改選 MP4 或其他畫質）" else baseReason
                 DownloadStore.patch(this@DownloadService, item.id) {
                     if (it.state == State.RUNNING || it.state == State.QUEUED)
                         it.stopped(State.FAILED, reason) else it
@@ -183,7 +185,8 @@ class DownloadService : Service() {
             } else Fetcher(dir, item, Http.client,
                 { Http.text(it, item.referer, item.origin, item.userAgent) },
                 { done, bytes -> status("下載中", (done * 90).toInt(), bytes) },
-                { waitForNetwork(item.id) }
+                { waitForNetwork(item.id) },
+                retryClient = Http.freshClient
             ).fetch()
             checkActive()
             val skippedNote = if (fetched.skipped > 0) "已略過 ${fetched.skipped} 個損毀片段" else ""

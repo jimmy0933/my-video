@@ -390,4 +390,100 @@ class FetcherTest {
         assertArrayEquals((6 until 60).map(::piece).reduce { a, b -> a + b }, done.video[1].readBytes())
         assertFalse("already downloaded pieces are kept", hits.any { it.startsWith("/p0.ts") })
     }
+
+    @Test fun piece404RetryUsesFreshNoCacheHeaders() {
+        val seen = java.util.concurrent.CopyOnWriteArrayList<Pair<String?, String?>>()
+        var usesRetryClient = false
+        val retryClient = OkHttpClient.Builder().addInterceptor { chain ->
+            usesRetryClient = true
+            chain.proceed(chain.request())
+        }.build()
+        custom = { req ->
+            when (req.path!!) {
+                "/f25.m3u8" -> reply(200, playlist(25))
+                "/p5.ts" -> {
+                    seen += req.getHeader("Cache-Control") to req.getHeader("Connection")
+                    if (seen.size == 1) reply(404) else reply(200, piece(5))
+                }
+                else -> null
+            }
+        }
+        val item = DownloadRecord(7, "t", "", "hls", "$base/f25.m3u8", referer = "https://site.test/watch")
+        val done = runBlocking {
+            Fetcher(folder.root, item, OkHttpClient(),
+                { Http.text(it, item.referer, "", "") }, { _, _ -> }, { false }, 1L, retryClient).fetch()
+        }
+        assertEquals(0, done.skipped)
+        assertTrue(usesRetryClient)
+        assertEquals(2, seen.size)
+        assertNull(seen[0].first)
+        assertEquals("no-cache", seen[1].first)
+        assertEquals("close", seen[1].second)
+    }
+
+    @Test fun piece410RetriesOnceOnFreshConnection() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val cacheHeaders = java.util.concurrent.CopyOnWriteArrayList<String?>()
+        custom = { req ->
+            when (req.path!!) {
+                "/g25.m3u8" -> reply(200, playlist(25))
+                "/p2.ts" -> {
+                    cacheHeaders += req.getHeader("Cache-Control")
+                    if (attempts.incrementAndGet() == 1) reply(410) else reply(200, piece(2))
+                }
+                else -> null
+            }
+        }
+        val recovered = fetchFast("/g25.m3u8")
+        assertEquals(0, recovered.skipped)
+        assertEquals(2, attempts.get())
+        assertNull(cacheHeaders[0])
+        assertEquals("no-cache", cacheHeaders[1])
+
+        Fetcher.deleteAll(folder.root, 7)
+        attempts.set(0)
+        cacheHeaders.clear()
+        custom = { req ->
+            when (req.path!!) {
+                "/g25.m3u8" -> reply(200, playlist(25))
+                "/p2.ts" -> {
+                    attempts.incrementAndGet()
+                    reply(410)
+                }
+                else -> null
+            }
+        }
+        val e = assertThrows(IOException::class.java) { fetchFast("/g25.m3u8") }
+        assertTrue(e.message, e.message!!.contains("410"))
+        assertEquals(2, attempts.get())
+    }
+
+    @Test fun flakyHostDropsToSequentialFetching() {
+        val p0Tries = java.util.concurrent.atomic.AtomicInteger(0)
+        val activeLate = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxActiveLate = java.util.concurrent.atomic.AtomicInteger(0)
+        custom = { req ->
+            when (val p = req.path!!) {
+                "/seq12.m3u8" -> reply(200, playlist(12))
+                "/p0.ts" -> if (p0Tries.incrementAndGet() == 1) reply(404) else reply(200, piece(0))
+                else -> if (p.startsWith("/p")) {
+                    val i = p.removePrefix("/p").removeSuffix(".ts").toInt()
+                    if (i >= 4) {
+                        val now = activeLate.incrementAndGet()
+                        maxActiveLate.accumulateAndGet(now, ::maxOf)
+                        try {
+                            Thread.sleep(100)
+                        } finally {
+                            activeLate.decrementAndGet()
+                        }
+                    }
+                    reply(200, piece(i))
+                } else null
+            }
+        }
+        val done = fetchFast("/seq12.m3u8")
+        assertEquals(0, done.skipped)
+        assertEquals(1, maxActiveLate.get())
+        assertArrayEquals((0 until 12).map(::piece).reduce { a, b -> a + b }, done.video.single().readBytes())
+    }
 }

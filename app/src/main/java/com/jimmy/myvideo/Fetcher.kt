@@ -31,10 +31,15 @@ class Fetcher(
     private val onProgress: (Double, Long) -> Unit,
     /** Returns once the phone has a network; false = it had one all the time, so that was not the problem. */
     private val waitForNetwork: suspend () -> Boolean = { false },
-    private val retryDelay: Long = 1500L
+    private val retryDelay: Long = 1500L,
+    private val retryClient: OkHttpClient? = null
 ) {
     private fun file(suffix: String) = File(dir, item.id.toString() + "." + suffix)
     private val stateFile = file("state")
+    private val flaky = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val loggedInitialDiag = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val loggedRetryDiag = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var playlistHasQuery = false
 
     private data class Job(
         val part: String,
@@ -60,6 +65,7 @@ class Fetcher(
         var singleVideo = false
         var singleAudio = false
         if (item.kind == MediaUrl.DASH) {
+            playlistHasQuery = item.url.contains('?')
             val info = page(item.url).let { Dash.parse(it.text, it.url) }
             val v = info.videos.firstOrNull { it.id == item.videoTrack } ?: info.videos.first()
             val a = info.tracks.firstOrNull { !it.video && it.id == item.audioTrack } ?: info.bestAudio
@@ -68,6 +74,7 @@ class Fetcher(
             singleVideo = v.singleFile
             singleAudio = a?.singleFile == true
         } else {
+            playlistHasQuery = item.url.contains('?')
             video = page(item.url).let { Hls.parts(it.text, it.url) }
             audio = if (item.audioUrl.isBlank()) emptyList()
                 else page(item.audioUrl).let { Hls.parts(it.text, it.url) }
@@ -110,7 +117,8 @@ class Fetcher(
     }
 
     private fun pause(e: IOException, attempt: Int): Long {
-        val cap = if ((e as? HttpStatusException)?.code == 404) 3_000L else 10_000L
+        val code = (e as? HttpStatusException)?.code
+        val cap = if (code == 404 || code == 410) 3_000L else 10_000L
         return maxOf(minOf(attempt * retryDelay, cap), ((e as? HttpStatusException)?.wait ?: 0L) * 1000L)
     }
 
@@ -206,7 +214,9 @@ class Fetcher(
                     continue
                 }
                 // Fetch a few pieces ahead at once, but always write them in order.
-                while (ahead.size < PARALLEL && next < jobs.size && !jobs[next].single) {
+                // Once the CDN starts returning 404/410, slow down to sequential like a browser player.
+                val limit = if (flaky.get()) 1 else PARALLEL
+                while (ahead.size < limit && next < jobs.size && !jobs[next].single) {
                     val piece = file("piece" + next % (PARALLEL + 1))
                     val segment = jobs[next].segment
                     // A failure is handled when its turn comes; thrown here it would end all the others.
@@ -296,15 +306,45 @@ class Fetcher(
         }
     }
 
+    private fun logSegmentDiag(segment: Segment, response: okhttp3.Response, fresh: Boolean) {
+        val flag = if (fresh) loggedRetryDiag else loggedInitialDiag
+        if (!flag.compareAndSet(false, true)) return
+        val hasCookie = (response.networkResponse?.request?.header("Cookie")
+            ?: response.request.header("Cookie")).orEmpty().isNotBlank()
+        fun h(name: String) = response.header(name)?.take(40).orEmpty().ifBlank { "-" }
+        AppLog.log(
+            "診斷",
+            "${item.logName} code=${response.code} http=${response.protocol} fresh=$fresh " +
+                "server=${h("Server")} via=${h("Via")} cf=${h("CF-Cache-Status")} xcache=${h("X-Cache")} " +
+                "ct=${h("Content-Type")} cl=${h("Content-Length")} " +
+                "segQ=${if (segment.url.contains('?')) "有" else "無"} " +
+                "listQ=${if (playlistHasQuery) "有" else "無"} " +
+                "ref=${if (item.referer.isNotBlank()) "有" else "無"} " +
+                "orig=${if (item.origin.isNotBlank()) "有" else "無"} " +
+                "ck=${if (hasCookie) "有" else "無"}"
+        )
+    }
+
     private suspend fun downloadPiece(segment: Segment, target: File) {
         var attempt = 0
+        var useFresh = false
         while (true) {
+            val fresh = useFresh
             try {
                 val request = Http.request(segment.url, item.referer, item.origin, item.userAgent)
                 if (segment.length >= 0)
                     request.header("Range", "bytes=" + segment.offset + "-" + (segment.offset + segment.length - 1))
-                Http.load(client, request.build()) { response ->
-                    if (!response.isSuccessful) throw HttpStatusException(response)
+                if (fresh) {
+                    request.header("Cache-Control", "no-cache")
+                    request.header("Pragma", "no-cache")
+                    request.header("Connection", "close")
+                }
+                val activeClient = if (fresh) (retryClient ?: client) else client
+                Http.load(activeClient, request.build()) { response ->
+                    if (!response.isSuccessful) {
+                        if (response.code == 404 || response.code == 410) logSegmentDiag(segment, response, fresh)
+                        throw HttpStatusException(response)
+                    }
                     val body = response.body ?: throw IOException("空白片段")
                     val input = body.byteStream()
                     if (segment.length >= 0 && response.code == 200) {
@@ -331,10 +371,20 @@ class Fetcher(
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
                 val status = (e as? HttpStatusException)?.code
-                if (((e as? HttpStatusException)?.permanent == true && status != 404) || isDiskFull(e)) throw e
+                val retryable404Or410 = status == 404 || status == 410
+                if (retryable404Or410) {
+                    flaky.set(true)
+                    useFresh = true
+                }
+                if (((e as? HttpStatusException)?.permanent == true && !retryable404Or410) || isDiskFull(e)) throw e
+                val maxTries = when (status) {
+                    404 -> PIECE_404_TRIES
+                    410 -> PIECE_410_TRIES
+                    else -> tries(e, 4)
+                }
                 // Changing between Wi-Fi and mobile data takes a while: more patience than with a bad answer.
                 if (e !is HttpStatusException && waitForNetwork()) attempt = 0
-                else if (++attempt >= if (status == 404) PIECE_404_TRIES else tries(e, 4)) throw e
+                else if (++attempt >= maxTries) throw e
                 delay(pause(e, attempt))
             }
         }
@@ -470,6 +520,7 @@ class Fetcher(
     companion object {
         private const val PARALLEL = 4
         private const val PIECE_404_TRIES = 3
+        private const val PIECE_410_TRIES = 2
         private const val MIN_SKIP_SEGMENTS = 20
         private const val MAX_CONSECUTIVE_SKIPS = 3
 

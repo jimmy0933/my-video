@@ -69,6 +69,12 @@ object Http {
         .cookieJar(browserCookies)
         .build()
 
+    /** Opens a fresh HTTP/1.1 TCP connection per request so retries can escape a bad edge node. */
+    val freshClient: OkHttpClient = client.newBuilder()
+        .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+        .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .build()
+
     val probeClient: OkHttpClient = client.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()
 
     fun request(url: String, referer: String, origin: String, userAgent: String): Request.Builder {

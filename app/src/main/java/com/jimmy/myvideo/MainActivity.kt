@@ -301,8 +301,14 @@ private fun QualityPicker(
     val past = remember(history, picker) {
         history.filter { old -> old.isFrom(picker.request.pageUrl, picker.request.title) || choices.any { it.playing && old.isSame(it) } }
     }
+    val hasFailedHlsOnPage = remember(downloads, picker) {
+        downloads.any {
+            it.state == State.FAILED && it.kind == MediaUrl.HLS &&
+                DownloadStore.samePage(it.sourcePage, picker.request.pageUrl)
+        }
+    }
     val known = choices.any { it.playing }
-    var showOthers by remember(picker) { mutableStateOf(false) }
+    var showOthers by remember(picker, hasFailedHlsOnPage) { mutableStateOf(hasFailedHlsOnPage) }
     Box(Modifier.fillMaxSize().background(Color(0xA6000000))
         .clickable(remember { MutableInteractionSource() }, null, onClick = onClose))
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
@@ -338,6 +344,9 @@ private fun QualityPicker(
                     OutlinedButton(onRetry) { Text("再試一次") }
             }
             val (main, others) = choices.partition { it.playing || !known }
+            if (hasFailedHlsOnPage && choices.any { it.kind == MediaUrl.FILE } && choices.any { it.kind == MediaUrl.HLS })
+                Text("這頁的 HLS 曾下載失敗，若有 MP4 可優先改選 MP4。", color = Warm,
+                    style = MaterialTheme.typography.bodySmall)
             if (!known && main.isNotEmpty()) Text(
                 "這個頁面有多個影片來源，無法確定是哪一個，請依長度和大小選擇。", color = Warm,
                 style = MaterialTheme.typography.bodySmall)
