@@ -178,6 +178,24 @@ class DeviceTest {
         assertTrue(done.message, "已改用 180P" in done.message)
     }
 
+    @Test fun probeFit() {
+        val dir = context.filesDir
+        for (name in listOf("site/big/v0.ts", "site/big/v1.ts")) for (quiet in listOf(false, true)) {
+            val n = name.substringAfterLast('/').substringBefore('.') + (if (quiet) "-quiet" else "")
+            val source = java.io.File(dir, "$n.ts")
+            InstrumentationRegistry.getInstrumentation().context.assets.open(name).use { i -> source.outputStream().use { i.copyTo(it) } }
+            val out = java.io.File(dir, "fit-$n.mp4.png")
+            runBlocking {
+                if (quiet) Converter.convert(context, listOf(Uri.fromFile(source)), listOf(Uri.fromFile(source)), out, true, 320 to 180) {}
+                else Converter.convert(context, listOf(Uri.fromFile(source)), emptyList(), out, true, 320 to 180) {}
+            }
+        }
+        for (i in 0..2) InstrumentationRegistry.getInstrumentation().context.assets.open(if (i == 1) "site/big/v1.ts" else "site/ts/v$i.ts").use { a ->
+            java.io.File(dir, "j$i.ts").outputStream().use { a.copyTo(it) } }
+        Remuxer({}) {}.remux(listOf(java.io.File(dir, "j0.ts"), java.io.File(dir, "fit-v1.mp4.png"), java.io.File(dir, "j2.ts")),
+            emptyList(), java.io.File(dir, "joined.mp4.png"))
+    }
+
     /** What the site of the user does: no quality is complete, but together they have everything. */
     @Test fun missingPieceIsTakenFromAnotherQuality() {
         val lost = resolve("hls", "/lost/v.m3u8").copy(label = "180P", height = 180)
