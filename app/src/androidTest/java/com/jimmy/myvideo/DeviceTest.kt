@@ -178,27 +178,6 @@ class DeviceTest {
         assertTrue(done.message, "已改用 180P" in done.message)
     }
 
-    @Test fun probeFit() {
-        val dir = context.filesDir
-        for (name in listOf("site/big/v0.ts", "site/big/v1.ts")) for (quiet in listOf(false, true)) {
-            val n = name.substringAfterLast('/').substringBefore('.') + (if (quiet) "-quiet" else "")
-            val source = java.io.File(dir, "$n.ts")
-            InstrumentationRegistry.getInstrumentation().context.assets.open(name).use { i -> source.outputStream().use { i.copyTo(it) } }
-            val out = java.io.File(dir, "fit-$n.mp4.png")
-            runBlocking {
-                if (quiet) Converter.convert(context, listOf(Uri.fromFile(source)), listOf(Uri.fromFile(source)), out, true, 320 to 180) {}
-                else Converter.convert(context, listOf(Uri.fromFile(source)), emptyList(), out, true, 320 to 180) {}
-            }
-        }
-        for (i in 0..2) InstrumentationRegistry.getInstrumentation().context.assets.open(if (i == 1) "site/big/v1.ts" else "site/ts/v$i.ts").use { a ->
-            java.io.File(dir, "j$i.ts").outputStream().use { a.copyTo(it) } }
-        Remuxer({}) {}.remux(listOf(java.io.File(dir, "j0.ts"), java.io.File(dir, "fit-v1.mp4.png"), java.io.File(dir, "j2.ts")),
-            emptyList(), java.io.File(dir, "joined.mp4.png"), fitted = setOf(java.io.File(dir, "fit-v1.mp4.png")))
-        Remuxer({}) {}.remux((0..2).map { i -> java.io.File(dir, "s$i.ts").also { f ->
-            InstrumentationRegistry.getInstrumentation().context.assets.open("site/ts/v$i.ts").use { a -> f.outputStream().use { a.copyTo(it) } } } },
-            emptyList(), java.io.File(dir, "split.mp4.png"))
-    }
-
     /** What the site of the user does: no quality is complete, but together they have everything. */
     @Test fun missingPieceIsTakenFromAnotherQuality() {
         val lost = resolve("hls", "/lost/v.m3u8").copy(label = "180P", height = 180)
@@ -220,11 +199,9 @@ class DeviceTest {
         val saved = MediaMetadataRetriever().apply { setDataSource(context, uri) }
         val length = saved.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toInt()
         assertTrue("length $length", length in 8900..9200)
-        context.contentResolver.openInputStream(uri)!!.use { i -> java.io.File(context.filesDir, "service.mp4.png").outputStream().use { i.copyTo(it) } }
-        // Before, inside and after the borrowed piece: each seek starts a decoder anew. The film has 15 pictures
-        // a second, all different; asked for in the middle of one. Which picture of the film is it that comes?
-        fun frame(from: MediaMetadataRetriever, number: Int) = (1..3).firstNotNullOfOrNull {
-            from.getFrameAtTime(number * 1_000_000L / 15 + 20_000, MediaMetadataRetriever.OPTION_CLOSEST) }!!
+        // Before, inside and after the borrowed piece. The film has 15 pictures a second, all different. Pictures are
+        // taken by number, not by time: Android 14 lands two pictures off when it seeks in such a file.
+        // The time of each is checked against the picture of the film it shows, so a shift at a joint is seen.
         fun difference(a: android.graphics.Bitmap, b: android.graphics.Bitmap): Int {
             var sum = 0
             var count = 0
@@ -235,12 +212,21 @@ class DeviceTest {
             }
             return sum / count
         }
-        val found = listOf(20, 50, 68, 85, 110, 60).map { number ->
-            val picture = frame(saved, number)
-            val (shift, difference) = (-5..5).map { it to difference(frame(original, number + it), picture) }.minByOrNull { it.second }!!
-            Triple(number, shift, difference)
+        val times = mutableListOf<Long>()
+        MediaExtractor().run {
+            setDataSource(context, uri, null)
+            selectTrack((0 until trackCount).first { getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video/") })
+            while (sampleTime >= 0) { times += sampleTime / 1000; advance() }
+            release()
         }
-        assertTrue("(picture, shift, difference) $found, length $length\n$log", found.all { kotlin.math.abs(it.second) <= 1 && it.third < 12 })
+        times.sort()
+        val found = listOf(20, 50, 60, 68, 85, 110).map { number ->
+            val picture = saved.getFrameAtIndex(number)!!
+            val (film, difference) = (number - 4..number + 4).map { it to difference(original.getFrameAtIndex(it)!!, picture) }.minByOrNull { it.second }!!
+            Triple(film, times[number] - film * 1000L / 15, difference)
+        }
+        assertTrue("(picture of the film, ms off, difference) $found, length $length\n$log",
+            found.all { kotlin.math.abs(it.second) <= 80 && it.third < 12 } && found.map { it.first }.zipWithNext().all { (a, b) -> a < b })
         original.release()
         saved.release()
         DownloadService.delete(context, done, true)
