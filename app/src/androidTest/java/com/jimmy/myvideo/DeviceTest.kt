@@ -224,6 +224,7 @@ class DeviceTest {
             result.append("\nv29 $name ${pictures(Uri.fromFile(out), film)}")
             Remuxer({}) {}.remux(files, emptyList(), out)
             result.append("\nnew $name ${pictures(Uri.fromFile(out), film)}")
+            out.copyTo(java.io.File(dir, "new-$name.mp4.png"), true)
         }
         throw AssertionError("RESULT$result\nEND")
     }
@@ -248,13 +249,12 @@ class DeviceTest {
         val saved = MediaMetadataRetriever().apply { setDataSource(context, uri) }
         val length = saved.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toInt()
         assertTrue("length $length", length in 8900..9200)
-        // Before, inside and after the borrowed piece. Android 14 passes over the edit list MediaMuxer writes and says
-        // that every picture of any such file is equally late, so an ordinary download of the film is what to compare with.
+        // Before, inside and after the borrowed piece, and the same in an ordinary download.
         val whole = download(resolve("hls", "/ts/master.m3u8"), 8..9, keep = true)
         val ordinary = pictures(Uri.parse(whole.uri), original)
         val found = pictures(uri, original)
         assertTrue("(picture of the film, ms off, difference) $found, ordinary $ordinary, length $length\n$log",
-            found.all { f -> f.third < 12 && ordinary.all { kotlin.math.abs(f.second - it.second) <= 80 } } &&
+            (found + ordinary).all { it.third < 12 && kotlin.math.abs(it.second) <= 80 } &&
                 found.map { it.first }.zipWithNext().all { (a, b) -> a < b })
         DownloadService.delete(context, whole, true)
         original.release()

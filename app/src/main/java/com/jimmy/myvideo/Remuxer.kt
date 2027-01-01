@@ -262,6 +262,7 @@ class Remuxer(
             val audioTrack = audioFormat?.let { Track(muxer.addTrack(it), true) }
             muxer.start()
 
+            var began = false
             fun openNext(targets: List<Chain>, at: Long): Boolean {
                 val opened = targets.filter { it.open(at) }
                 val firstOf = opened.map { chain ->
@@ -276,8 +277,13 @@ class Remuxer(
                 // Video and sound normally share a clock, so keep their offset; raw AAC has
                 // its own clock starting at 0 and is lined up with the start instead.
                 val shared = starts.isNotEmpty() && starts.max() - starts.min() < 2_000_000L
+                // The film begins with its first picture, at 0. MediaMuxer of Android 14 writes a wrong edit list when the
+                // picture begins later, and all of it is late then. Sound from before it is left out, unless it is long.
+                val lead = if (began || !shared) 0L else
+                    (firstOf.firstNotNullOfOrNull { it.first } ?: starts.min()) - starts.min()
                 opened.forEachIndexed { i, chain ->
                     chain.base = if (shared) starts.min() else starts[i]
+                    if (lead in 1..500_000L) chain.start = -lead
                     // In pieces of a stream the sound begins and ends a little before the picture. Put end to end
                     // they would stand still for that long at every joint: each goes on where its own kind stopped.
                     if (chains.size == 1) listOfNotNull(
@@ -300,6 +306,7 @@ class Remuxer(
                         }
                     }
                 }
+                if (opened.isNotEmpty()) began = true
                 return opened.isNotEmpty()
             }
 
@@ -328,13 +335,15 @@ class Remuxer(
                         val first = time
                         chain.sound += frames.sumOf { 1_024_000_000L / it.sampleRate }
                         frames.forEachIndexed { i, frame ->
-                            time = maxOf(first + i * 1_024_000_000L / frame.sampleRate, track.last + 1)
+                            time = first + i * 1_024_000_000L / frame.sampleRate
+                            if (time < 0) return@forEachIndexed
+                            time = maxOf(time, track.last + 1)
                             track.last = time
                             track.wrote(time)
                             info.set(frame.offset, frame.size, time, MediaCodec.BUFFER_FLAG_KEY_FRAME)
                             muxer.writeSampleData(track.out, buffer, info)
                         }
-                    } else {
+                    } else if (!track.audio || time >= 0) {
                         // MediaMuxer refuses sound that goes back in time.
                         if (track.audio && time <= track.last) time = track.last + 1
                         track.last = time
