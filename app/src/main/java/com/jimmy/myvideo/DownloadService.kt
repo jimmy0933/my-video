@@ -228,7 +228,7 @@ class DownloadService : Service() {
                 status("整理成 MP4", 90, size)
                 val remuxer = Remuxer(checkActive) { status("整理成 MP4", 90 + (it * 6).toInt()) }
                 try {
-                    note = joinNote(remuxer.remux(videoFiles, fetched.audio, merged), skippedNote, sourceNote)
+                    note = joinNote(remuxer.remux(videoFiles, fetched.audio, merged, fitted = videoFiles.toSet() - fetched.video.toSet()), skippedNote, sourceNote)
                     mergedOk.writeText(note)
                 } catch (e: CancellationException) {
                     throw e

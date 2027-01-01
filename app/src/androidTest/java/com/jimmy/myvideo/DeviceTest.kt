@@ -193,7 +193,10 @@ class DeviceTest {
         for (i in 0..2) InstrumentationRegistry.getInstrumentation().context.assets.open(if (i == 1) "site/big/v1.ts" else "site/ts/v$i.ts").use { a ->
             java.io.File(dir, "j$i.ts").outputStream().use { a.copyTo(it) } }
         Remuxer({}) {}.remux(listOf(java.io.File(dir, "j0.ts"), java.io.File(dir, "fit-v1.mp4.png"), java.io.File(dir, "j2.ts")),
-            emptyList(), java.io.File(dir, "joined.mp4.png"))
+            emptyList(), java.io.File(dir, "joined.mp4.png"), fitted = setOf(java.io.File(dir, "fit-v1.mp4.png")))
+        Remuxer({}) {}.remux((0..2).map { i -> java.io.File(dir, "s$i.ts").also { f ->
+            InstrumentationRegistry.getInstrumentation().context.assets.open("site/ts/v$i.ts").use { a -> f.outputStream().use { a.copyTo(it) } } } },
+            emptyList(), java.io.File(dir, "split.mp4.png"))
     }
 
     /** What the site of the user does: no quality is complete, but together they have everything. */

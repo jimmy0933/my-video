@@ -114,7 +114,21 @@ class Remuxer(
         var file: File? = null
         /** How to decode this file, when it must be said in front of every key frame. */
         var setup: ByteArray? = null
-        val time get() = start + ((extractor?.sampleTime ?: 0L) - base).coerceAtLeast(0L)
+        var begin = Begin()
+        /** Where the sound goes on while the file gives no usable times. */
+        var sound = 0L
+
+        fun at(raw: Long) = start + (raw - base).coerceAtLeast(0L)
+
+        val time: Long get() {
+            val raw = extractor?.sampleTime ?: 0L
+            val track = tracks[extractor?.sampleTrackIndex ?: -1]
+            return when {
+                track == null -> at(raw)
+                track.audio -> if (raw <= begin.soundSaid) at(sound) else at(raw)
+                else -> if (raw == begin.pictureSaid) at(begin.picture) else at(raw)
+            }
+        }
 
         fun open(at: Long): Boolean {
             close()
@@ -151,6 +165,51 @@ class Remuxer(
         }
     }
 
+    /** True first times of a file, and those Android [says][pictureSaid]. */
+    private class Begin(
+        val picture: Long = 0L, val pictureSaid: Long = Long.MIN_VALUE, val sound: Long = 0L, val soundSaid: Long = Long.MIN_VALUE,
+        val hasPicture: Boolean = false, val hasSound: Boolean = false)
+
+    private fun begin(file: File, fitted: Boolean): Begin {
+        fun <T> track(prefix: String, use: (MediaExtractor) -> T): T? = read(file) { extractor ->
+            (0 until extractor.trackCount).firstOrNull { mime(extractor.getTrackFormat(it)).startsWith(prefix) }?.let {
+                extractor.selectTrack(it)
+                if (extractor.sampleTrackIndex < 0) null else use(extractor)
+            }
+        }
+        // The converter puts the first picture at 0 and leaves the others where they belong.
+        val picture = track("video/") { e ->
+            val said = e.sampleTime
+            if (!fitted) return@track said to said
+            val second = if (e.advance()) e.sampleTime else -1L
+            val third = if (second >= 0 && e.advance()) e.sampleTime else -1L
+            val step = third - second
+            (if (step > 0 && second - said > step * 3 / 2) second - step else said) to said
+        }
+        // In a transport stream, sound from before the first picture is said to begin together with it.
+        // Counting back from the first later packet tells when it really begins.
+        val sound = track("audio/") { e ->
+            val said = e.sampleTime
+            val buffer = ByteBuffer.allocateDirect(1 shl 20)
+            var length = 0L
+            var real = said
+            for (i in 0 until 50) {
+                if (e.sampleTime > said) {
+                    // More than a second is no lead but a hole in the sound.
+                    if (said - (e.sampleTime - length) in 1..1_000_000L) real = e.sampleTime - length
+                    break
+                }
+                buffer.clear()
+                val n = e.readSampleData(buffer, 0)
+                length += (if (n > 0) Adts.frames(buffer, n) else null)?.sumOf { 1_024_000_000L / it.sampleRate } ?: break
+                if (!e.advance()) break
+            }
+            real to said
+        }
+        return Begin(picture?.first ?: 0L, picture?.second ?: Long.MIN_VALUE, sound?.first ?: 0L,
+            if (sound != null && sound.first != sound.second) sound.second else Long.MIN_VALUE, picture != null, sound != null)
+    }
+
     private fun shape(format: MediaFormat) = mime(format) + " " +
         (if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else 0) + "x" +
         (if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0)
@@ -165,11 +224,16 @@ class Remuxer(
     }
 
     /** Returns a remark for the user, or "". */
-    fun remux(video: List<File>, audio: List<File>, output: File, totalBytes: Long = 0L): String {
+    fun remux(
+        video: List<File>, audio: List<File>, output: File, totalBytes: Long = 0L,
+        /** Those of [video] that come from the converter. */
+        fitted: Set<File> = emptySet()
+    ): String {
         var note = ""
         val firsts = video.map { runCatching { first(it, "video/") }.getOrNull() }
         // The longest part is the film itself; short parts in another format are usually ads.
-        val main = video.indices.filter { firsts[it] != null }.maxByOrNull { video[it].length() }
+        val main = video.indices.filter { firsts[it] != null }.let { all -> all.filter { video[it] !in fitted }.ifEmpty { all } }
+            .maxByOrNull { video[it].length() }
             ?: throw IOException("找不到影像")
         val videoFormat = firsts[main]!!.first
         val same = video.indices.filter { i -> firsts[i]?.let { shape(it.first) == shape(videoFormat) } == true }
@@ -201,7 +265,11 @@ class Remuxer(
             fun openNext(targets: List<Chain>, at: Long): Boolean {
                 val opened = targets.filter { it.open(at) }
                 val firstOf = opened.map { chain ->
-                    (if (chain.video) first(chain.file!!, "video/")?.second else null)?.takeIf { it >= 0 } to
+                    // One chain with both: here the exact times matter, and there can be many joints.
+                    chain.begin = if (chains.size == 1) begin(chain.file!!, chain.file in fitted) else Begin()
+                    if (chains.size == 1) (chain.begin.picture.takeIf { chain.begin.hasPicture } to
+                        chain.begin.sound.takeIf { chain.audio && chain.begin.hasSound })
+                    else (if (chain.video) first(chain.file!!, "video/")?.second else null)?.takeIf { it >= 0 } to
                         (if (chain.audio) first(chain.file!!, "audio/")?.second else null)?.takeIf { it >= 0 }
                 }
                 val starts = firstOf.map { listOfNotNull(it.first, it.second).minOrNull() ?: 0L }
@@ -216,6 +284,7 @@ class Remuxer(
                         firstOf[i].first?.let { f -> videoTrack.next.takeIf { it >= 0 }?.let { it - (f - chain.base) } },
                         firstOf[i].second?.let { f -> audioTrack?.next?.takeIf { it >= 0 }?.let { it - (f - chain.base) } }
                     ).maxOrNull()?.let { chain.start = it.coerceAtLeast(0L) }
+                    chain.sound = chain.begin.sound
                     val extractor = chain.extractor!!
                     chain.setup = if (mixed && chain.video) setups[chain.file] else null
                     chain.tracks = buildMap {
@@ -257,6 +326,7 @@ class Remuxer(
                     val frames = if (track.audio && !keepPackets) Adts.frames(buffer, read) else null
                     if (frames != null) {
                         val first = time
+                        chain.sound += frames.sumOf { 1_024_000_000L / it.sampleRate }
                         frames.forEachIndexed { i, frame ->
                             time = maxOf(first + i * 1_024_000_000L / frame.sampleRate, track.last + 1)
                             track.last = time
