@@ -118,7 +118,13 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
     fun detect(request: DetectRequest) {
         search?.cancel()
         if (isYouTube(request.pageUrl) || isYouTube(request.frameUrl)) {
-            picker = Picker(request.copy(sources = emptyList()), problem = "不支援下載 YouTube 影片。")
+            picker = Picker(request)
+            search = scope.launch {
+                val result = YouTube.resolve(context, request)
+                val title = result.choices.firstOrNull()?.title?.ifBlank { null } ?: request.title
+                picker = Picker(request.copy(title = title), result, if (result.choices.isNotEmpty()) "" else
+                    "找不到可以下載的 YouTube 影片。\n" + result.failures.take(4).joinToString("\n"))
+            }
             return
         }
         if (request.sources.isEmpty()) {
@@ -266,7 +272,7 @@ private fun App(browser: Browser, page: Page, open: (Page) -> Unit) {
 private fun playOutside(context: Context, item: DownloadRecord): Boolean = runCatching {
     val uri = Uri.parse(item.uri)
     context.startActivity(Intent.createChooser(
-        Intent(Intent.ACTION_VIEW).setDataAndType(uri, context.contentResolver.getType(uri) ?: "video/*")
+        Intent(Intent.ACTION_VIEW).setDataAndType(uri, context.contentResolver.getType(uri) ?: MediaUrl.mimeOf(item.extension))
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "選擇播放器"))
 }.isSuccess
 
@@ -318,7 +324,8 @@ private fun QualityPicker(
                 Text("正在讀取影片來源…", color = Soft)
             } else if (choices.isEmpty()) {
                 Text(picker.problem)
-                if (picker.request.sources.isNotEmpty()) OutlinedButton(onRetry) { Text("再試一次") }
+                if (picker.request.sources.isNotEmpty() || isYouTube(picker.request.pageUrl) || isYouTube(picker.request.frameUrl))
+                    OutlinedButton(onRetry) { Text("再試一次") }
             }
             val (main, others) = choices.partition { it.playing || !known }
             if (!known && main.isNotEmpty()) Text(

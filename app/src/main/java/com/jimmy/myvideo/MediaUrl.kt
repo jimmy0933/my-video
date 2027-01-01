@@ -17,6 +17,7 @@ object MediaUrl {
     const val FILE = "file"
     const val HLS = "hls"
     const val DASH = "dash"
+    const val YT = "yt"
 
     private val fileTypes = setOf("mp4", "m4v", "mov", "webm", "mkv")
     // Fragmented streams are often named seg-3.mp4 / init.mp4 / chunk_12.webm.
@@ -95,6 +96,7 @@ object MediaUrl {
         "mov" -> "video/quicktime"
         "mkv" -> "video/x-matroska"
         "ts" -> "video/mp2t"
+        "m4a" -> "audio/mp4"
         else -> "video/mp4"
     }
 }

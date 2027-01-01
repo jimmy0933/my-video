@@ -237,10 +237,12 @@ class Remuxer(
         return note
     }
 
-    fun verify(file: File) {
-        val video = runCatching {
-            Remuxer(checkActive) {}.first(file, "video/")
+    fun verify(file: File, allowAudioOnly: Boolean = false) {
+        val prefix = if (allowAudioOnly) "audio/" else "video/"
+        val track = runCatching {
+            Remuxer(checkActive) {}.first(file, prefix)
         }.getOrNull()
-        if (video == null || abs(video.second) > 60_000_000L) throw IOException("影片檔沒有可播放的影像")
+        if (track == null || abs(track.second) > 60_000_000L)
+            throw IOException(if (allowAudioOnly) "音訊檔沒有可播放的聲音" else "影片檔沒有可播放的影像")
     }
 }

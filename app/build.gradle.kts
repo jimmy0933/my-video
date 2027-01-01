@@ -15,6 +15,8 @@ android {
         versionCode = providers.gradleProperty("buildVersionCode").orNull?.toIntOrNull() ?: 1
         versionName = "1.0.$versionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Real phones use arm64-v8a; CI emulators use x86_64.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     // The keystore is never committed. CI restores it from Actions Secrets; without it the
@@ -44,7 +46,10 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        jniLibs.useLegacyPackaging = true
+    }
 }
 
 dependencies {
@@ -60,6 +65,8 @@ dependencies {
     // Scripts in every frame (embedded players) and a message channel back.
     implementation("androidx.webkit:webkit:1.13.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // yt-dlp + CPython + QuickJS (no ffmpeg AAR: MP4/M4A merging uses Android's Remuxer).
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     // Built-in player for finished downloads.
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")

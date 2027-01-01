@@ -11,7 +11,7 @@ import java.util.Locale
  * those inside error messages. The site, the kind of file and the rest stay, to find the cause.
  */
 object LogMask {
-    private const val TYPES = "mp4|m4v|mov|webm|mkv|ts|m4s|m3u8|m3u|mpd"
+    private const val TYPES = "mp4|m4v|m4a|mov|webm|mkv|ts|m4s|m3u8|m3u|mpd"
     private val address = Regex("(?i)\\b(https?|content)://([^/\\s\"'<>?#]*)([^\\s\"'<>]*)")
     private val type = Regex("(?i)\\.($TYPES)$")
     // Names on the phone may contain spaces: up to the last file type in the line, else all of it.

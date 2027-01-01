@@ -167,8 +167,8 @@ class DownloadService : Service() {
         AppLog.log("下載", "開始 " + item.logName + " " + item.kind + " " + item.label + " " + item.url)
 
         /** What cannot be played is not kept: "continue" would only find the same bad file again. */
-        fun verify(file: File) = try {
-            Remuxer(checkActive) {}.verify(file)
+        fun verify(file: File, allowAudioOnly: Boolean = false) = try {
+            Remuxer(checkActive) {}.verify(file, allowAudioOnly)
         } catch (e: IOException) {
             Fetcher.deleteAll(dir, item.id)
             throw IOException(e.message + "；按「繼續」會重新下載", e)
@@ -178,16 +178,19 @@ class DownloadService : Service() {
         var extension = "mp4"
         var note = ""
         if (!mergedOk.isFile || !merged.isFile) {
-            val fetched = Fetcher(dir, item, Http.client,
+            val fetched = if (item.kind == MediaUrl.YT) {
+                YouTube.download(this, item, dir) { done, bytes -> status("下載中", (done * 90).toInt(), bytes) }
+            } else Fetcher(dir, item, Http.client,
                 { Http.text(it, item.referer, item.origin, item.userAgent) },
                 { done, bytes -> status("下載中", (done * 90).toInt(), bytes) },
                 { waitForNetwork(item.id) }
             ).fetch()
             checkActive()
-            if (item.kind == MediaUrl.FILE) {
+            if (item.kind == MediaUrl.FILE || (item.kind == MediaUrl.YT && fetched.audio.isEmpty())) {
                 result = fetched.video.single()
-                extension = MediaUrl.realExtension(result) ?: item.extension
-                verify(result)
+                val audioOnly = item.extension == "m4a"
+                extension = if (audioOnly) "m4a" else MediaUrl.realExtension(result) ?: item.extension
+                verify(result, allowAudioOnly = audioOnly)
             } else {
                 val size = (fetched.video + fetched.audio).sumOf { it.length() }
                 requireSpace(size)

@@ -26,11 +26,12 @@
 
 | 可以下載 | 不支援 |
 | --- | --- |
-| MP4／WebM／MOV 檔案 | YouTube |
-| 未加密 HLS（M3U8），含獨立音軌、BYTERANGE、DISCONTINUITY | 加密 HLS（AES-128、SAMPLE-AES）、DRM |
-| 未加密 DASH（MPD，MP4 編碼、單一 Period） | 直播 |
+| MP4／WebM／MOV 檔案 | 加密 HLS（AES-128、SAMPLE-AES）、DRM |
+| 未加密 HLS（M3U8），含獨立音軌、BYTERANGE、DISCONTINUITY | 直播、需要登入／付費的內容 |
+| 未加密 DASH（MPD，MP4 編碼、單一 Period） | |
+| YouTube 公開影片（透過內建 `yt-dlp`，僅 MP4 畫質與 M4A 純音訊；影音合併使用 Android 原生 `Remuxer`，不打包 FFmpeg） | |
 
-不繞過登入、付費、DRM 或網站的存取限制。請只下載您有權保存的內容。
+不繞過登入、付費、DRM 或網站的存取限制。請只下載您有權保存的內容。YouTube 解析元件使用 [`youtubedl-android`](https://github.com/yausername/youtubedl-android)（GPL-3.0），可在設定頁一鍵更新 `yt-dlp`。
 
 ## 建置與發佈
 

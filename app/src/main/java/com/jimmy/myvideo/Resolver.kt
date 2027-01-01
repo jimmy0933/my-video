@@ -35,7 +35,7 @@ data class StreamChoice(
     val listed: Boolean = false
 ) {
     val detail: String get() = listOfNotNull(
-        kind.uppercase().takeIf { it != "FILE" } ?: extension.uppercase(),
+        kind.uppercase().takeIf { it != "FILE" && it != "YT" } ?: extension.uppercase(),
         seconds.takeIf { it > 0 }?.let(Sizes::time),
         (if (sizeEstimated && sizeBytes > 0) "約 " else "") + Sizes.label(sizeBytes),
         BrowserAddress.host(url)
