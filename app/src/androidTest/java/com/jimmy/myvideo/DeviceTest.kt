@@ -203,30 +203,14 @@ class DeviceTest {
         }
         times.sort()
         val saved = MediaMetadataRetriever().apply { setDataSource(context, uri) }
+        // The decoder of the emulator now and then gives nothing at the first try.
+        fun MediaMetadataRetriever.picture(number: Int) = (1..3).firstNotNullOfOrNull { runCatching { getFrameAtIndex(number) }.getOrNull() }
+            ?: throw AssertionError("no picture $number")
         return listOf(20, 50, 60, 68, 85, 110).map { number ->
-            val picture = saved.getFrameAtIndex(number)!!
-            val (place, difference) = (number - 4..number + 4).map { it to difference(film.getFrameAtIndex(it)!!, picture) }.minByOrNull { it.second }!!
+            val picture = saved.picture(number)
+            val (place, difference) = (number - 4..number + 4).map { it to difference(film.picture(it), picture) }.minByOrNull { it.second }!!
             Triple(place, times[number] - place * 1000L / 15, difference)
         }.also { saved.release() }
-    }
-
-    @Test fun probeOld() {
-        val dir = context.filesDir
-        val assets = InstrumentationRegistry.getInstrumentation().context.assets
-        fun copy(name: String) = java.io.File(dir, name.replace('/', '-')).also { f -> assets.open("site/$name").use { i -> f.outputStream().use { i.copyTo(it) } } }
-        val film = MediaMetadataRetriever().apply { setDataSource(copy("movie_180p.mp4").path) }
-        val parts = (0..2).map { copy("ts/v$it.ts") }
-        val one = java.io.File(dir, "one.ts").apply { outputStream().use { o -> parts.forEach { p -> p.inputStream().use { it.copyTo(o) } } } }
-        val out = java.io.File(dir, "out.mp4")
-        val result = StringBuilder()
-        for ((name, files) in listOf("one" to listOf(one), "parts" to parts)) {
-            com.jimmy.myvideo.old.Remuxer({}) {}.remux(files, emptyList(), out)
-            result.append("\nv29 $name ${pictures(Uri.fromFile(out), film)}")
-            Remuxer({}) {}.remux(files, emptyList(), out)
-            result.append("\nnew $name ${pictures(Uri.fromFile(out), film)}")
-            out.copyTo(java.io.File(dir, "new-$name.mp4.png"), true)
-        }
-        throw AssertionError("RESULT$result\nEND")
     }
 
     @Test fun missingPieceIsTakenFromAnotherQuality() {
