@@ -22,6 +22,7 @@ import kotlin.coroutines.resumeWithException
  */
 object YouTube {
     @Volatile private var initialized = false
+    @Volatile private var updateTried = false
     private val initLock = Any()
 
     fun isUrl(url: String): Boolean = isYouTube(url)
@@ -30,31 +31,61 @@ object YouTube {
         if (isYouTube(request.frameUrl)) request.frameUrl else request.pageUrl
 
     private fun ensureInit(context: Context) {
-        if (initialized) return
-        synchronized(initLock) {
-            if (initialized) return
-            YoutubeDL.getInstance().init(context.applicationContext)
-            initialized = true
+        val app = context.applicationContext
+        if (!initialized) {
+            synchronized(initLock) {
+                if (!initialized) {
+                    YoutubeDL.getInstance().init(app)
+                    initialized = true
+                }
+            }
+        }
+        // The bundled yt-dlp in youtubedl-android 0.18.1 is from Nov 2025; YouTube returns 403 until updated.
+        if (version(app) == null && !updateTried) {
+            synchronized(initLock) {
+                if (version(app) == null && !updateTried) {
+                    updateTried = true
+                    runCatching {
+                        val status = YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE)
+                        AppLog.log("YouTube", "自動更新 yt-dlp：$status 版本=" + (version(app) ?: "未知"))
+                    }.onFailure { AppLog.error("YouTube", "自動更新 yt-dlp 失敗", it) }
+                }
+            }
         }
     }
 
-    /** Current yt-dlp version, or null if not yet initialized or unavailable. */
+    /** Current updated yt-dlp version, or null if still on the bundled version. */
     fun version(context: Context): String? = runCatching {
-        if (!initialized) return null
         YoutubeDL.getInstance().version(context.applicationContext)
     }.getOrNull()
 
     /** Updates the bundled yt-dlp binary in place using the official stable channel. */
     suspend fun update(context: Context): String = withContext(Dispatchers.IO) {
-        ensureInit(context)
-        val status = YoutubeDL.getInstance().updateYoutubeDL(
-            context.applicationContext,
-            YoutubeDL.UpdateChannel.STABLE
-        )
+        val app = context.applicationContext
+        if (!initialized) {
+            synchronized(initLock) {
+                if (!initialized) {
+                    YoutubeDL.getInstance().init(app)
+                    initialized = true
+                }
+            }
+        }
+        updateTried = true
+        val status = YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE)
+        val ver = version(app)
+        AppLog.log("YouTube", "手動更新 yt-dlp：$status 版本=" + (ver ?: "未知"))
         when (status) {
-            YoutubeDL.UpdateStatus.DONE -> "yt-dlp 已更新" + (version(context)?.let { "（$it）" } ?: "")
-            YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp 已經是最新版" + (version(context)?.let { "（$it）" } ?: "")
+            YoutubeDL.UpdateStatus.DONE -> "yt-dlp 已更新" + (ver?.let { "（$it）" } ?: "")
+            YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp 已經是最新版" + (ver?.let { "（$it）" } ?: "")
             else -> "yt-dlp 更新失敗，請稍後再試"
+        }
+    }
+
+    private fun applyCommonOptions(context: Context, request: YoutubeDLRequest) {
+        val cache = File(context.applicationContext.cacheDir, "ytdlp-cache").apply { mkdirs() }
+        request.addOption("--cache-dir", cache.absolutePath)
+        if (version(context) != null) {
+            request.addOption("--remote-components", "ejs:github")
         }
     }
 
@@ -94,7 +125,9 @@ object YouTube {
         val url = targetUrl(request)
         try {
             ensureInit(context)
+            AppLog.log("YouTube", "解析 yt-dlp=" + (version(context) ?: "內建舊版"))
             val cmd = YoutubeDLRequest(url).apply {
+                applyCommonOptions(context, this)
                 addOption("--dump-single-json")
                 addOption("--no-playlist")
                 addOption("--no-warnings")
@@ -120,47 +153,94 @@ object YouTube {
     ): Fetched = withContext(Dispatchers.IO) {
         dir.mkdirs()
         ensureInit(context)
+        AppLog.log("YouTube", "下載 yt-dlp=" + (version(context) ?: "內建舊版"))
         val hasSeparateAudio = item.audioTrack.isNotBlank()
         val videoFile = File(dir, item.id.toString() + ".v0")
         val audioFile = if (hasSeparateAudio) File(dir, item.id.toString() + ".a0") else null
+        val height = Regex("^(\\d+)P").find(item.label)?.groupValues?.get(1)?.toIntOrNull()
 
-        suspend fun fetchTrack(formatId: String, target: File, startFraction: Double, span: Double, previousBytes: Long) {
+        suspend fun fetchTrack(
+            formatId: String,
+            fallbackSelector: String,
+            target: File,
+            startFraction: Double,
+            span: Double,
+            previousBytes: Long
+        ) {
             currentCoroutineContext().ensureActive()
             val part = File(target.path + ".part")
             if (target.isFile && target.length() > 1024L && !part.isFile) {
                 onProgress(startFraction + span, previousBytes + target.length())
                 return
             }
-            val cmd = YoutubeDLRequest(item.url).apply {
-                addOption("-f", formatId)
-                addOption("--no-playlist")
-                addOption("--continue")
-                addOption("--newline")
-                addOption("--no-warnings")
-                addOption("--retries", 5)
-                addOption("--fragment-retries", 5)
-                addOption("-o", target.absolutePath)
-            }
-            try {
+
+            suspend fun attempt(formatSpec: String, extractorArgs: String?) {
+                val cmd = YoutubeDLRequest(item.url).apply {
+                    applyCommonOptions(context, this)
+                    addOption("-f", formatSpec)
+                    if (extractorArgs != null) addOption("--extractor-args", extractorArgs)
+                    addOption("--no-playlist")
+                    addOption("--continue")
+                    addOption("--newline")
+                    addOption("--no-warnings")
+                    addOption("--retries", 5)
+                    addOption("--fragment-retries", 5)
+                    addOption("-o", target.absolutePath)
+                }
                 execute(cmd) { percent, _, _ ->
                     val fraction = if (percent in 0f..100f) percent / 100.0 else 0.0
                     val bytes = previousBytes + (if (target.isFile) target.length() else part.length())
                     onProgress(startFraction + fraction * span, bytes)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                throw IOException(friendlyError(e), e)
             }
+
+            val strategies = listOf(
+                formatId to null,
+                "$formatId/$fallbackSelector" to "youtube:player_client=android_vr",
+                "$formatId/$fallbackSelector" to "youtube:player_client=web_safari,mweb"
+            )
+            var lastError: Exception? = null
+            for ((index, pair) in strategies.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val (spec, args) = pair
+                if (index > 0) {
+                    target.delete()
+                    part.delete()
+                    AppLog.log("YouTube", "改用備用模式重試($index)：$args")
+                }
+                try {
+                    attempt(spec, args)
+                    lastError = null
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    val msg = e.message.orEmpty()
+                    val retryable = msg.contains("403", true) ||
+                        msg.contains("Forbidden", true) ||
+                        msg.contains("Requested format is not available", true)
+                    if (!retryable) break
+                }
+            }
+            if (lastError != null) throw IOException(friendlyError(lastError), lastError)
             if (!target.isFile || target.length() == 0L) throw IOException("yt-dlp 沒有產生檔案，請稍後再試或更新 yt-dlp")
         }
 
+        val videoFallback = when {
+            item.extension == "m4a" -> "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]"
+            hasSeparateAudio && height != null -> "bestvideo[height<=$height][ext=mp4]/bestvideo[ext=mp4]"
+            hasSeparateAudio -> "bestvideo[ext=mp4]"
+            else -> "best[ext=mp4]"
+        }
+        val audioFallback = "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]"
+
         if (audioFile != null) {
-            fetchTrack(item.videoTrack, videoFile, 0.0, 0.80, 0L)
-            fetchTrack(item.audioTrack, audioFile, 0.80, 0.20, videoFile.length())
+            fetchTrack(item.videoTrack, videoFallback, videoFile, 0.0, 0.80, 0L)
+            fetchTrack(item.audioTrack, audioFallback, audioFile, 0.80, 0.20, videoFile.length())
             Fetched(listOf(videoFile), listOf(audioFile), fragmented = true)
         } else {
-            fetchTrack(item.videoTrack, videoFile, 0.0, 1.0, 0L)
+            fetchTrack(item.videoTrack, videoFallback, videoFile, 0.0, 1.0, 0L)
             Fetched(listOf(videoFile), emptyList(), fragmented = true)
         }
     }
@@ -170,6 +250,8 @@ object YouTube {
         return when {
             raw.contains("Sign in to confirm", true) || raw.contains("bot", true) ->
                 "YouTube 要求驗證（非機器人檢查），目前無法下載這部影片"
+            raw.contains("403", true) || raw.contains("Forbidden", true) ->
+                "YouTube 拒絕下載（HTTP 403），請到設定頁更新 yt-dlp 後再試"
             raw.contains("Private video", true) -> "這是私人影片，無法下載"
             raw.contains("Video unavailable", true) -> "這部影片無法取得"
             raw.contains("age", true) && raw.contains("confirm", true) -> "這部影片有年齡限制，無法下載"
