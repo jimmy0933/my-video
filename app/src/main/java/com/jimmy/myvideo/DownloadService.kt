@@ -210,7 +210,7 @@ class DownloadService : Service() {
             fun joinNote(vararg parts: String) = parts.filter(String::isNotEmpty).joinToString("；")
             val switched = used.url != item.url || used.videoTrack != item.videoTrack
             val sourceNote = if (switched) item.label + " 在網站上不完整，已改用 " + used.label +
-                (if (used.kind == MediaUrl.FILE) " 檔案" else "") else ""
+                (if (used.kind == MediaUrl.FILE && !used.label.endsWith("檔案")) " 檔案" else "") else ""
             if (used.kind == MediaUrl.FILE || (used.kind == MediaUrl.YT && fetched.audio.isEmpty())) {
                 note = sourceNote
                 result = fetched.video.single()

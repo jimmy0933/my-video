@@ -186,7 +186,7 @@ class DeviceTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.start(context, id) }
         val done = waitFor("下載完成") { DownloadStore.get(id)!!.takeIf { it.state == State.DONE || it.state == State.FAILED } }
         assertEquals(done.message, State.DONE, done.state)
-        assertTrue(done.message, "已改用 180P 檔案" in done.message)
+        assertTrue(done.message, done.message.endsWith("已改用 原始檔案"))
         DownloadService.delete(context, done, true)
     }
 
