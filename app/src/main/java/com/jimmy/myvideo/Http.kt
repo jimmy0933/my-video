@@ -72,6 +72,10 @@ object Http {
     /** Opens a fresh HTTP/1.1 TCP connection per request so retries can escape a bad edge node. */
     val freshClient: OkHttpClient = client.newBuilder()
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+        // Not the same server of the site every time: one may have what another lacks.
+        .dns(object : okhttp3.Dns {
+            override fun lookup(hostname: String) = okhttp3.Dns.SYSTEM.lookup(hostname).shuffled()
+        })
         .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
         .build()
 

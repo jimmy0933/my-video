@@ -53,19 +53,23 @@ data class Alternate(
                 else maxOf(c.height, chosen.height).toDouble() / minOf(c.height, chosen.height)
             return all.filter {
                 it.kind != MediaUrl.YT && (it.url != chosen.url || it.videoTrack != chosen.videoTrack) && sameVideo(chosen, it)
-            }.sortedWith(compareBy(::distance, { it.height })).take(6)
+            }.sortedWith(compareBy(::distance, { it.height }))
+                // Pages name the same address several times, with another key each.
+                .fold(listOf(chosen)) { kept, c ->
+                    if (kept.any { it.videoTrack == c.videoTrack && PastDownload.sameAddress(it.url, c.url) }) kept else kept + c
+                }.drop(1).take(8)
         }
     }
 }
 
 /**
  * Downloads from the address the user picked. When the server does not have all of it, the same video
- * is taken from its other addresses, as a web player does; only then are missing pieces left out.
+ * is taken from its other addresses, as a web player does. When none is complete, single pieces are taken from the others.
  */
 class Sources(
     private val dir: File,
     private val item: DownloadRecord,
-    /** (what to fetch, prefix of its files, may leave out missing pieces) */
+    /** (what to fetch, prefix of its files, may replace or leave out missing pieces) */
     private val fetcher: (DownloadRecord, String, Boolean) -> Fetcher,
     /** Throws an IOException when this is not the video wanted. Only asked about other sources. */
     private val accept: (DownloadRecord, Fetched) -> Unit = { _, _ -> },
@@ -74,10 +78,7 @@ class Sources(
     private val marker = File(dir, item.id.toString() + ".source")
     private val last = item.alternates.size
 
-    private fun record(i: Int) = if (i == 0) item else item.alternates[i - 1].let {
-        item.copy(label = it.label, kind = it.kind, url = it.url, audioUrl = it.audioUrl, videoTrack = it.videoTrack,
-            audioTrack = it.audioTrack, extension = it.extension, referer = it.referer, origin = it.origin, userAgent = it.userAgent)
-    }
+    private fun record(i: Int) = if (i == 0) item else others(item)[i - 1]
 
     private fun prefix(i: Int) = if (i == 0) "" else "alt$i."
     private fun saved() = runCatching { marker.readText().trim().toInt() }.getOrDefault(0)
@@ -92,7 +93,7 @@ class Sources(
     suspend fun fetch(): Pair<DownloadRecord, Fetched> {
         if (last == 0) return item to fetcher(item, "", true).fetch()
         dir.mkdirs()
-        // last + 1 = no source is complete: the first one again, without its missing pieces.
+        // last + 1 = no source is complete: the first one again, with pieces of the others.
         var i = saved().coerceIn(0, last + 1)
         while (i <= last) {
             val source = record(i)
@@ -128,4 +129,11 @@ class Sources(
     /** The server answered, and does not have it or does not give it. */
     private fun refused(e: Throwable) =
         generateSequence(e) { it.cause }.take(5).any { (it as? HttpStatusException)?.permanent == true }
+
+    companion object {
+        fun others(item: DownloadRecord): List<DownloadRecord> = item.alternates.map {
+            item.copy(label = it.label, kind = it.kind, url = it.url, audioUrl = it.audioUrl, videoTrack = it.videoTrack,
+                audioTrack = it.audioTrack, extension = it.extension, referer = it.referer, origin = it.origin, userAgent = it.userAgent)
+        }
+    }
 }

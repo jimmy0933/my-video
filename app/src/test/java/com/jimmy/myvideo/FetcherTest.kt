@@ -491,7 +491,8 @@ class FetcherTest {
         accept: (DownloadRecord, Fetched) -> Unit = { _, _ -> }, progress: (Double) -> Unit = {}) =
         Sources(folder.root, item, { source, prefix, maySkip ->
             Fetcher(folder.root, source, OkHttpClient(), { Http.text(it, source.referer, "", "") }, { d, _ -> progress(d) },
-                { false }, 1L, prefix = prefix, maySkip = maySkip)
+                { false }, 1L, prefix = prefix, maySkip = maySkip,
+                others = if (maySkip) Sources.others(source) else emptyList())
         }, accept, { switched += it.label })
 
     /** 720P (25 pieces) lacks [missing]; 480P has other pieces of its own, and there is a plain file. */
@@ -542,11 +543,11 @@ class FetcherTest {
         assertArrayEquals(movie, done.video.single().readBytes())
     }
 
-    @Test fun piecesAreLeftOutOnlyWhenNoSourceIsComplete() {
+    @Test fun aPieceIsBorrowedWhenNoSourceIsComplete() {
         val (used, done) = runBlocking { sources(incomplete(setOf(5), other480 = false, file = false)).fetch() }
         assertEquals("720P", used.label)
-        assertEquals(1, done.skipped)
-        assertEquals(2, done.video.size)
+        assertEquals(0, done.skipped)
+        assertEquals(1, done.patched)
     }
 
     @Test fun wrongFileIsNotTaken() {
@@ -558,7 +559,9 @@ class FetcherTest {
     }
 
     @Test fun nothingWorksSaysSoAndBeginsAgainLater() {
-        val item = incomplete((5..12).toSet(), other480 = false, file = false)
+        val item = incomplete((5..12).toSet(), file = false)
+        val normal = custom!!
+        custom = { if (it.path == "/480.m3u8") reply(404) else normal(it) }
         val e = assertThrows(IOException::class.java) { runBlocking { sources(item).fetch() } }
         assertTrue(e.message, "404" in e.message!! && "另外 2 個來源" in e.message!!)
         incomplete((5..12).toSet())
@@ -610,5 +613,70 @@ class FetcherTest {
         assertEquals(item, DownloadRecord.fromJson(org.json.JSONObject(item.toJson().toString())))
         val old = item.toJson().apply { remove("alternates"); remove("seconds") }
         assertEquals(item.copy(seconds = 0.0, alternates = emptyList()), DownloadRecord.fromJson(old))
+    }
+
+    private fun join(numbers: IntRange) = numbers.map(::piece).reduce { a, b -> a + b }
+
+    @Test fun missingPiecesComeFromTheOtherQuality() {
+        // As on the real site: pieces are missing everywhere, but not the same ones. 480P lacks 9.
+        val item = incomplete(setOf(3, 5, 6, 20), other480 = false, file = false)
+        val (used, done) = runBlocking { sources(item).fetch() }
+        assertEquals("720P", used.label)
+        assertEquals(0, done.skipped)
+        assertEquals(4, done.patched)
+        val expected = listOf(0..2, 103..103, 4..4, 105..106, 7..19, 120..120, 21..24)
+        assertEquals(expected.size, done.video.size)
+        expected.forEachIndexed { i, numbers -> assertArrayEquals("file $i", join(numbers), done.video[i].readBytes()) }
+        assertEquals(listOf(1, 3, 5), done.video.indices.filter { done.video[it] in done.patches })
+    }
+
+    @Test fun pieceMissingEverywhereIsLeftOut() {
+        val (_, done) = runBlocking { sources(incomplete(setOf(5, 9), other480 = false, file = false)).fetch() }
+        assertEquals(1, done.patched)
+        assertEquals(1, done.skipped)
+        assertEquals(listOf(join(0..4), join(105..105), join(6..8), join(10..24)).map { it.size }, done.video.map { it.readBytes().size })
+    }
+
+    @Test fun borrowedPiecesSurviveAPause() {
+        val item = incomplete(setOf(3, 5, 20), other480 = false, file = false)
+        val normal = custom!!
+        custom = { if (it.path == "/p12.ts") Thread.sleep(600); normal(it) }
+        var final = false
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                sources(item, progress = { if (File(folder.root, "7.source").let { f -> f.isFile && f.readText() == "3" } && it > .5) {
+                    final = true; throw CancellationException("pause") } }).fetch()
+            }
+        }
+        assertTrue(final)
+        hits.clear()
+        val (_, done) = runBlocking { sources(item).fetch() }
+        assertEquals(3, done.patched)
+        assertEquals(3, done.patches.size)
+        assertEquals(listOf(0..2, 103..103, 4..4, 105..105, 6..19, 120..120, 21..24).map { join(it).size }, done.video.map { it.length().toInt() })
+        assertTrue(hits.none { it.startsWith("/p0.ts") })
+    }
+
+    @Test fun streamCutElsewhereLendsNothing() {
+        val item = incomplete(setOf(5), other480 = false, file = false)
+        val normal = custom!!
+        custom = { if (it.path == "/480.m3u8") reply(200, playlist(26).toString(Charsets.UTF_8).replace("p", "q").toByteArray()) else normal(it) }
+        val (_, done) = runBlocking { sources(item).fetch() }
+        assertEquals(0, done.patched)
+        assertEquals(1, done.skipped)
+    }
+
+    @Test fun sameAddressIsOfferedOnce() {
+        val a = StreamChoice("t", "720P", "hls", "https://a.test/v/1.m3u8?k=1", height = 720, seconds = 60.0)
+        val b = a.copy(url = "https://a.test/v/2.m3u8?k=1", height = 480)
+        assertEquals(listOf(b), Alternate.among(listOf(a, a.copy(url = a.url + "2"), b, b.copy(url = b.url + "3")), a))
+    }
+
+    @Test fun parametersOfAPictureAreSeen() {
+        fun has(vararg units: Int) = units.flatMap { listOf(0, 0, 0, 1, it, 9, 9, 9) }.map { it.toByte() }.toByteArray()
+            .let { H264.hasParameters(java.nio.ByteBuffer.wrap(it), it.size) }
+        assertTrue(has(0x09, 0x67, 0x68, 0x65))
+        assertFalse(has(0x09, 0x06, 0x65))
+        assertFalse(has(0x65, 0x67))
     }
 }

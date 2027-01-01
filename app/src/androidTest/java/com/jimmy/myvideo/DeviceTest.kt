@@ -35,12 +35,14 @@ class DeviceTest {
                     val path = request.path!!.substringBefore('?')
                     if (path == "/go") return MockResponse().setResponseCode(302)
                         .setHeader("Location", java.net.URLDecoder.decode(request.path!!.substringAfter('?'), "UTF-8"))
-                    // A quality of which the server has lost a piece.
-                    if (path.startsWith("/lost/")) return if (path.endsWith("/v.m3u8")) MockResponse()
-                        .setHeader("Content-Type", "application/vnd.apple.mpegurl")
-                        .setBody(assets.open("site/ts/v.m3u8").use { it.readBytes() }.toString(Charsets.UTF_8))
-                    else if (path.endsWith("v1.ts")) MockResponse().setResponseCode(404)
-                    else MockResponse().setBody(Buffer().write(assets.open("site/ts/" + path.substringAfterLast('/')).readBytes()))
+                    // Qualities of which the server has lost a piece: the small one the second, the big one the third.
+                    if (path.startsWith("/lost/") || path.startsWith("/lostbig/")) {
+                        val big = path.startsWith("/lostbig/")
+                        val name = path.substringAfterLast('/')
+                        if (name == (if (big) "v2.ts" else "v1.ts")) return MockResponse().setResponseCode(404)
+                        return MockResponse().setHeader("Content-Type", if (name == "v.m3u8") "application/vnd.apple.mpegurl" else "video/mp2t")
+                            .setBody(Buffer().write(assets.open((if (big && name != "v.m3u8") "site/big/" else "site/ts/") + name).readBytes()))
+                    }
                     if (path == "/slow.png") return MockResponse().setResponseCode(404).setHeadersDelay(15, java.util.concurrent.TimeUnit.SECONDS)
                     val data = runCatching { assets.open("site$path").readBytes() }.getOrNull()
                         ?: return MockResponse().setResponseCode(404)
@@ -174,6 +176,47 @@ class DeviceTest {
         val done = download(lost, 8..9, offered = listOf(lost, complete))
         assertEquals("180P", done.label)
         assertTrue(done.message, "已改用 180P" in done.message)
+    }
+
+    /** What the site of the user does: no quality is complete, but together they have everything. */
+    @Test fun missingPieceIsTakenFromAnotherQuality() {
+        val lost = resolve("hls", "/lost/v.m3u8").copy(label = "180P", height = 180)
+        val big = resolve("hls", "/lostbig/v.m3u8").copy(label = "360P", height = 360)
+        DownloadStore.init(context)
+        val id = DownloadStore.add(context, lost, url("/"), listOf(lost, big)).id
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { DownloadService.start(context, id) }
+        val done = waitFor("下載完成") { DownloadStore.get(id)!!.takeIf { it.state == State.DONE || it.state == State.FAILED } }
+        val log = done.message + "\n" + AppLog.read(context).takeLast(3000)
+        assertEquals(log, State.DONE, done.state)
+        assertTrue(log, "1 個片段已用其他畫質補上" in done.message && "略過" !in done.message)
+        val uri = Uri.parse(done.uri)
+        assertEquals(320 to 180, MediaCheck.size(context, uri))
+        assertTrue("sound", secondsOfSound(uri) >= 8.5)
+        val original = MediaMetadataRetriever()
+        InstrumentationRegistry.getInstrumentation().context.assets.openFd("site/movie_180p.mp4").use {
+            original.setDataSource(it.fileDescriptor, it.startOffset, it.length)
+        }
+        val saved = MediaMetadataRetriever().apply { setDataSource(context, uri) }
+        val length = saved.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toInt()
+        assertTrue("length $length", length in 8500..9500)
+        // Before, inside and after the borrowed piece: each seek starts a decoder anew.
+        for (ms in listOf(1500L, 4500L, 7500L, 4000L)) {
+            fun frame(from: MediaMetadataRetriever) = (1..3).firstNotNullOfOrNull {
+                from.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST) }!!
+            val a = frame(original)
+            val b = frame(saved)
+            var sum = 0L
+            var count = 0
+            for (x in 4 until 316 step 8) for (y in 4 until 176 step 8) {
+                val p = a.getPixel(x, y)
+                val q = b.getPixel(x, y)
+                for (shift in listOf(0, 8, 16)) { sum += kotlin.math.abs((p shr shift and 255) - (q shr shift and 255)); count++ }
+            }
+            assertTrue("picture at $ms ms differs by ${sum / count}\n$log", sum / count < 20)
+        }
+        original.release()
+        saved.release()
+        DownloadService.delete(context, done, true)
     }
 
     @Test fun incompleteQualityIsReplacedByTheFile() {

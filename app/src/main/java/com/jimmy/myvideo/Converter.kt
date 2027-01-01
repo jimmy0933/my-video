@@ -11,6 +11,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbAdjustment
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -56,6 +57,13 @@ object MediaCheck {
         }
     }.getOrElse { "無法讀取：" + it.message }
 
+    /** Width and height as stored in the file. */
+    fun size(context: Context, uri: Uri): Pair<Int, Int>? = runCatching {
+        formats(context, uri) { list ->
+            list.firstOrNull { it.containsKey(MediaFormat.KEY_WIDTH) }?.let { it.getInteger(MediaFormat.KEY_WIDTH) to it.getInteger(MediaFormat.KEY_HEIGHT) }
+        }
+    }.getOrNull()
+
     /** Length of the longest track; 0 = unknown. */
     fun seconds(context: Context, uri: Uri): Double = runCatching {
         formats(context, uri) { list ->
@@ -99,13 +107,17 @@ object Converter {
      * Sound becomes AAC. The picture is copied when it is H.264 or H.265, unless [reencode].
      */
     suspend fun convert(
-        context: Context, video: List<Uri>, audio: List<Uri>, output: File, reencode: Boolean, onProgress: (Double) -> Unit
+        context: Context, video: List<Uri>, audio: List<Uri>, output: File, reencode: Boolean,
+        /** Width and height the picture is brought to; null = as it is. */
+        size: Pair<Int, Int>? = null, onProgress: (Double) -> Unit
     ) = withContext(Dispatchers.Main) {
         output.delete()
         fun items(list: List<Uri>, noSound: Boolean, noPicture: Boolean) = list.map {
             EditedMediaItem.Builder(MediaItem.fromUri(it)).setRemoveAudio(noSound).setRemoveVideo(noPicture)
                 // A change nobody can see: without one, H.264 would only be copied again.
-                .setEffects(if (reencode && !noPicture) Effects(emptyList(), listOf(RgbAdjustment.Builder().setRedScale(0.999f).build()))
+                .setEffects(if (size != null && !noPicture) Effects(emptyList(), listOf(
+                        Presentation.createForWidthAndHeight(size.first, size.second, Presentation.LAYOUT_SCALE_TO_FIT)))
+                    else if (reencode && !noPicture) Effects(emptyList(), listOf(RgbAdjustment.Builder().setRedScale(0.999f).build()))
                     else Effects.EMPTY).build()
         }
         val sequences = listOfNotNull(
@@ -118,7 +130,11 @@ object Converter {
         val handler = Handler(Looper.getMainLooper())
         suspendCancellableCoroutine<Unit> { next ->
             val transformer = Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .apply { if (reencode) setVideoMimeType(MimeTypes.VIDEO_H264) }
+                .apply {
+                    if (reencode) setVideoMimeType(MimeTypes.VIDEO_H264)
+                    // Else an upright picture would be stored lying down, and not fit its neighbours.
+                    if (size != null) setPortraitEncodingEnabled(true)
+                }
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, result: ExportResult) {
                         if (next.isActive) next.resume(Unit)

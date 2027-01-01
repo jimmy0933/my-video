@@ -37,6 +37,23 @@ object Adts {
     }
 }
 
+object H264 {
+    /** Does this picture (with start codes) bring its own sequence parameters? They stand in front of it. */
+    fun hasParameters(data: ByteBuffer, length: Int): Boolean {
+        var i = 0
+        while (i + 3 < length) {
+            if (data.get(i).toInt() == 0 && data.get(i + 1).toInt() == 0 && data.get(i + 2).toInt() == 1) {
+                when (data.get(i + 3).toInt() and 31) {
+                    7 -> return true
+                    1, 5 -> return false
+                }
+                i += 4
+            } else i++
+        }
+        return false
+    }
+}
+
 /** Puts downloaded stream parts into one seekable MP4 without re-encoding. */
 class Remuxer(
     private val checkActive: () -> Unit,
@@ -81,6 +98,8 @@ class Remuxer(
         var start = 0L
         var end = 0L
         var file: File? = null
+        /** How to decode this file, when it must be said in front of every key frame. */
+        var setup: ByteArray? = null
         val time get() = start + ((extractor?.sampleTime ?: 0L) - base).coerceAtLeast(0L)
 
         fun open(at: Long): Boolean {
@@ -122,6 +141,15 @@ class Remuxer(
         (if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else 0) + "x" +
         (if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0)
 
+    /** The parameter sets of an H.264 track, as they stand in a stream. */
+    private fun setup(format: MediaFormat): ByteArray? {
+        if (mime(format) != MediaFormat.MIMETYPE_VIDEO_AVC) return null
+        val parts = listOf("csd-0", "csd-1").mapNotNull { key ->
+            format.getByteBuffer(key)?.duplicate()?.let { b -> b.rewind(); ByteArray(b.remaining()).also(b::get) }
+        }
+        return if (parts.size == 2) parts[0] + parts[1] else null
+    }
+
     /** Returns a remark for the user, or "". */
     fun remux(video: List<File>, audio: List<File>, output: File, totalBytes: Long = 0L): String {
         var note = ""
@@ -141,6 +169,9 @@ class Remuxer(
         if (audioFiles.isNotEmpty() && audioFormat == null) throw IOException("音訊檔沒有聲音")
         if (audioFormat == null && note.isEmpty()) note = "這個影片沒有聲音"
 
+        // An MP4 describes its picture once. Parts of different encoders each have to bring their own description.
+        val setups = same.associate { video[it] to setup(firsts[it]!!.first) }
+        val mixed = setups.values.filterNotNull().distinctBy { it.toList() }.size > 1
         val chains = listOfNotNull(
             Chain(videoFiles, true, audioFiles.isEmpty()),
             if (audioFiles.isNotEmpty()) Chain(audioFiles, false, true) else null
@@ -167,6 +198,7 @@ class Remuxer(
                 opened.forEachIndexed { i, chain ->
                     chain.base = if (shared) starts.min() else starts[i]
                     val extractor = chain.extractor!!
+                    chain.setup = if (mixed && chain.video) setups[chain.file] else null
                     chain.tracks = buildMap {
                         for (t in 0 until extractor.trackCount) {
                             val type = mime(extractor.getTrackFormat(t))
@@ -217,8 +249,17 @@ class Remuxer(
                         if (track.audio && time <= track.last) time = track.last + 1
                         track.last = time
                         val key = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
-                        info.set(0, read, time, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-                        muxer.writeSampleData(track.out, buffer, info)
+                        val setup = chain.setup
+                        if (key && !track.audio && setup != null && !H264.hasParameters(buffer, read)) {
+                            val whole = ByteBuffer.allocateDirect(setup.size + read)
+                            buffer.position(0).limit(read)
+                            whole.put(setup).put(buffer)
+                            info.set(0, setup.size + read, time, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                            muxer.writeSampleData(track.out, whole, info)
+                        } else {
+                            info.set(0, read, time, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                            muxer.writeSampleData(track.out, buffer, info)
+                        }
                     }
                     chain.end = maxOf(chain.end, time)
                     written += read

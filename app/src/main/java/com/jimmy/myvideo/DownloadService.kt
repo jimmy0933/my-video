@@ -183,7 +183,8 @@ class DownloadService : Service() {
                 { Http.text(it, source.referer, source.origin, source.userAgent) },
                 { done, bytes -> status(working, (done * 90).toInt(), bytes) },
                 { waitForNetwork(item.id) },
-                retryClient = Http.freshClient, prefix = prefix, maySkip = maySkip)
+                retryClient = Http.freshClient, prefix = prefix, maySkip = maySkip,
+                others = if (maySkip) Sources.others(item) else emptyList())
         }, { source, fetched ->
             // A plain file was only matched by its name: make sure that it is this video, and all of it.
             if (source.kind == MediaUrl.FILE) fetched.video.single().let { file ->
@@ -206,7 +207,11 @@ class DownloadService : Service() {
                 YouTube.download(this, item, dir) { done, bytes -> status("下載中", (done * 90).toInt(), bytes) }
             } else sources.fetch().also { used = it.first }.second
             checkActive()
-            val skippedNote = if (fetched.skipped > 0) "已略過 ${fetched.skipped} 個損毀片段" else ""
+            val (videoFiles, unfit) = fit(item, fetched, checkActive, ::status)
+            val skippedNote = listOfNotNull(
+                if (fetched.patched > 0) "網站缺少的 ${fetched.patched} 個片段已用其他畫質補上" else null,
+                if (fetched.skipped + unfit > 0) "已略過 ${fetched.skipped + unfit} 個損毀片段" else null
+            ).joinToString("；")
             fun joinNote(vararg parts: String) = parts.filter(String::isNotEmpty).joinToString("；")
             val switched = used.url != item.url || used.videoTrack != item.videoTrack
             val sourceNote = if (switched) item.label + " 在網站上不完整，已改用 " + used.label +
@@ -223,7 +228,7 @@ class DownloadService : Service() {
                 status("整理成 MP4", 90, size)
                 val remuxer = Remuxer(checkActive) { status("整理成 MP4", 90 + (it * 6).toInt()) }
                 try {
-                    note = joinNote(remuxer.remux(fetched.video, fetched.audio, merged), skippedNote, sourceNote)
+                    note = joinNote(remuxer.remux(videoFiles, fetched.audio, merged), skippedNote, sourceNote)
                     mergedOk.writeText(note)
                 } catch (e: CancellationException) {
                     throw e
@@ -234,7 +239,7 @@ class DownloadService : Service() {
                     val converted = try {
                         requireSpace(size)
                         fun uris(files: List<File>) = files.map { android.net.Uri.fromFile(it) }
-                        Converter.convert(this, uris(fetched.video), uris(fetched.audio), merged, false) {
+                        Converter.convert(this, uris(videoFiles), uris(fetched.audio), merged, false) {
                             status("轉檔中", 90 + (it * 6).toInt())
                         }
                         remuxer.verify(merged)
@@ -261,7 +266,7 @@ class DownloadService : Service() {
                     }
                 }
                 // Free the pieces before the copy to the download folder needs space.
-                if (result == merged) (fetched.video + fetched.audio).forEach { it.delete() }
+                if (result == merged) (fetched.video + videoFiles + fetched.audio).forEach { it.delete() }
             }
         } else note = mergedOk.readText()
 
@@ -290,6 +295,45 @@ class DownloadService : Service() {
             Notification.Builder(this, DONE_CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("下載完成").setContentText(item.title).setAutoCancel(true)
                 .setContentIntent(openApp()).build())
+    }
+
+    /**
+     * Pieces of another quality are brought to the size of the film, so that they fit into it.
+     * Returns the files to join, and how many had to be left out.
+     */
+    private suspend fun fit(
+        item: DownloadRecord, fetched: Fetched, checkActive: () -> Unit, status: (String, Int, Long?) -> Unit
+    ): Pair<List<File>, Int> {
+        val own = fetched.video.filter { it !in fetched.patches }.maxByOrNull { it.length() }
+        val size = if (fetched.patches.isEmpty() || own == null) null else MediaCheck.size(this, android.net.Uri.fromFile(own))
+        if (size == null) return fetched.video to 0
+        var done = 0
+        var unfit = 0
+        val files = fetched.video.mapNotNull { file ->
+            if (file !in fetched.patches) return@mapNotNull file
+            checkActive()
+            status("調整補上的片段 " + (++done) + "/" + fetched.patches.size, 90, null)
+            if (MediaCheck.size(this, android.net.Uri.fromFile(file)) == size) return@mapNotNull file
+            val ready = File(file.path + ".fit.mp4")
+            if (ready.isFile) return@mapNotNull ready
+            val new = File(file.path + ".fit.new")
+            try {
+                requireSpace(file.length() * 3)
+                Converter.convert(this, listOf(android.net.Uri.fromFile(file)), emptyList(), new, true, size) {}
+                val got = MediaCheck.size(this, android.net.Uri.fromFile(new))
+                if (got != size) throw IOException("大小是 $got，不是 $size")
+                if (!new.renameTo(ready)) throw IOException("無法儲存暫存檔")
+                ready
+            } catch (e: IOException) {
+                if (Fetcher.isDiskFull(e)) throw e
+                AppLog.error("轉檔", "無法調整 " + item.logName + " 的片段", e)
+                new.delete()
+                unfit++
+                null
+            }
+        }
+        AppLog.log("下載", item.logName + " 補上 " + fetched.patched + " 段，略過 " + (fetched.skipped + unfit) + " 段")
+        return files to unfit
     }
 
     private suspend fun convert(item: DownloadRecord, target: File, checkActive: () -> Unit, status: (String, Int, Long?) -> Unit) {
