@@ -357,7 +357,8 @@ fun PlayerScreen(
                 IconButton({ show(); menu = true }) { EdgedIcon(Icons.Default.MoreVert, "更多") }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text("用其他播放器開啟") }, { menu = false; onExternal(item) })
-                    DropdownMenuItem({ Text("轉成相容的 MP4（H.264）") }, { menu = false; convert() })
+                    if (item.extension != "m4a")
+                        DropdownMenuItem({ Text("轉成相容的 MP4（H.264）") }, { menu = false; convert() })
                 }
             }
         }

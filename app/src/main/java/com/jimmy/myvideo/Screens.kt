@@ -457,9 +457,27 @@ fun SettingsScreen(browser: Browser, onBack: () -> Unit, message: (String) -> Un
             Text("清除 Cookie（會登出網站）、快取與瀏覽紀錄。書籤和下載的影片不受影響。", color = Soft)
             TextButton({ browser.clearData(); message("已清除瀏覽資料") }) { Text("清除", color = Red) }
         }
+        section("YouTube（yt-dlp）") {
+            val scope = rememberCoroutineScope()
+            var busy by remember { mutableStateOf(false) }
+            var status by remember { mutableStateOf(YouTube.version(context)?.let { "目前版本 $it" } ?: "首次下載 YouTube 影片時會自動初始化") }
+            Text("透過內建 yt-dlp 解析 YouTube MP4 影片與 M4A 純音訊。YouTube 改版導致無法解析時，可點下方更新。", color = Soft)
+            Text(status, color = Soft, modifier = Modifier.padding(top = 6.dp))
+            TextButton({
+                busy = true
+                status = "正在檢查更新…"
+                scope.launch {
+                    val text = runCatching { YouTube.update(context) }
+                        .getOrElse { "yt-dlp 更新失敗：" + (it.message ?: "請檢查網路") }
+                    status = text
+                    busy = false
+                    message(text)
+                }
+            }, enabled = !busy) { Text(if (busy) "更新中…" else "更新 yt-dlp") }
+        }
         section("支援範圍") {
-            Text("可下載網頁上的 MP4／WebM 檔案，以及未加密的 HLS（M3U8）和 DASH（MPD）影片。" +
-                "不支援 YouTube、DRM 或加密影片，以及直播。請只下載您有權保存的內容。", color = Soft)
+            Text("可下載網頁上的 MP4／WebM 檔案、未加密的 HLS（M3U8）和 DASH（MPD）影片，以及 YouTube（MP4 影片／M4A 純音訊）。" +
+                "不支援 DRM 或加密影片、需要登入或付費的內容，以及直播。請只下載您有權保存的內容。", color = Soft)
             val version = remember {
                 runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
             }
