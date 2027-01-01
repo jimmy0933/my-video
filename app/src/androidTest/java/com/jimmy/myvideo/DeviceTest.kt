@@ -198,8 +198,10 @@ class DeviceTest {
         }
         val saved = MediaMetadataRetriever().apply { setDataSource(context, uri) }
         val length = saved.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toInt()
-        assertTrue("length $length", length in 8500..9500)
+        assertTrue("length $length", length in 8900..9200)
         // Before, inside and after the borrowed piece: each seek starts a decoder anew.
+        // One frame too early or late makes 14, two make 23; a wrongly decoded picture far more.
+        val differences = mutableListOf<Long>()
         for (ms in listOf(1500L, 4500L, 7500L, 4000L)) {
             fun frame(from: MediaMetadataRetriever) = (1..3).firstNotNullOfOrNull {
                 from.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST) }!!
@@ -212,8 +214,9 @@ class DeviceTest {
                 val q = b.getPixel(x, y)
                 for (shift in listOf(0, 8, 16)) { sum += kotlin.math.abs((p shr shift and 255) - (q shr shift and 255)); count++ }
             }
-            assertTrue("picture at $ms ms differs by ${sum / count}\n$log", sum / count < 20)
+            differences += sum / count
         }
+        assertTrue("pictures differ by $differences, length $length, sound ${secondsOfSound(uri)}\n$log", differences.all { it < 20 })
         original.release()
         saved.release()
         DownloadService.delete(context, done, true)

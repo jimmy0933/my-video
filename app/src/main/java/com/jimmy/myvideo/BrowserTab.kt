@@ -110,7 +110,8 @@ class BrowserTab(
             val top = json.optInt("top").coerceAtLeast(0)
             val all = json.optInt("all")
             // Address and title from the page itself: while it changes, those of the tab may belong to two pages.
-            val address = json.optString("url").takeIf(BrowserAddress::isWebUrl) ?: return@evaluateJavascript done(page)
+            val address = json.optString("url").takeIf(BrowserAddress::isWebUrl) ?:
+                return@evaluateJavascript done(page.copy(title = BrowserAddress.displayName(url)))
             done(page.copy(url = address, title = json.optString("title").trim().ifBlank { BrowserAddress.displayName(address) },
                 top = top, percent = if (all > 0) (top * 100L / all).toInt().coerceIn(0, 100) else 0))
         }

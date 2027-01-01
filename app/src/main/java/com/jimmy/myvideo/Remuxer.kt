@@ -87,7 +87,21 @@ class Remuxer(
         }.getOrDefault(false)
     }
 
-    private class Track(val out: Int, val audio: Boolean) { var last = -1L }
+    private class Track(val out: Int, val audio: Boolean) {
+        var last = -1L
+        private var first = -1L
+        private var latest = -1L
+        private var count = 0L
+
+        fun wrote(time: Long) {
+            if (first < 0) first = time
+            latest = maxOf(latest, time)
+            count++
+        }
+
+        /** Where the next sample belongs; -1 = nothing written yet. */
+        val next get() = if (count == 0L) -1L else latest + (if (count > 1) (latest - first) / (count - 1) else 33_000L)
+    }
 
     /** A list of files played one after another. */
     private inner class Chain(val files: List<File>, val video: Boolean, val audio: Boolean) {
@@ -186,17 +200,22 @@ class Remuxer(
 
             fun openNext(targets: List<Chain>, at: Long): Boolean {
                 val opened = targets.filter { it.open(at) }
-                val starts = opened.map { chain ->
-                    listOfNotNull(
-                        if (chain.video) first(chain.file!!, "video/")?.second else null,
-                        if (chain.audio) first(chain.file!!, "audio/")?.second else null
-                    ).filter { it >= 0 }.minOrNull() ?: 0L
+                val firstOf = opened.map { chain ->
+                    (if (chain.video) first(chain.file!!, "video/")?.second else null)?.takeIf { it >= 0 } to
+                        (if (chain.audio) first(chain.file!!, "audio/")?.second else null)?.takeIf { it >= 0 }
                 }
+                val starts = firstOf.map { listOfNotNull(it.first, it.second).minOrNull() ?: 0L }
                 // Video and sound normally share a clock, so keep their offset; raw AAC has
                 // its own clock starting at 0 and is lined up with the start instead.
                 val shared = starts.isNotEmpty() && starts.max() - starts.min() < 2_000_000L
                 opened.forEachIndexed { i, chain ->
                     chain.base = if (shared) starts.min() else starts[i]
+                    // In pieces of a stream the sound begins and ends a little before the picture. Put end to end
+                    // they would stand still for that long at every joint: each goes on where its own kind stopped.
+                    if (chains.size == 1) listOfNotNull(
+                        firstOf[i].first?.let { f -> videoTrack.next.takeIf { it >= 0 }?.let { it - (f - chain.base) } },
+                        firstOf[i].second?.let { f -> audioTrack?.next?.takeIf { it >= 0 }?.let { it - (f - chain.base) } }
+                    ).maxOrNull()?.let { chain.start = it.coerceAtLeast(0L) }
                     val extractor = chain.extractor!!
                     chain.setup = if (mixed && chain.video) setups[chain.file] else null
                     chain.tracks = buildMap {
@@ -241,6 +260,7 @@ class Remuxer(
                         frames.forEachIndexed { i, frame ->
                             time = maxOf(first + i * 1_024_000_000L / frame.sampleRate, track.last + 1)
                             track.last = time
+                            track.wrote(time)
                             info.set(frame.offset, frame.size, time, MediaCodec.BUFFER_FLAG_KEY_FRAME)
                             muxer.writeSampleData(track.out, buffer, info)
                         }
@@ -248,6 +268,7 @@ class Remuxer(
                         // MediaMuxer refuses sound that goes back in time.
                         if (track.audio && time <= track.last) time = track.last + 1
                         track.last = time
+                        track.wrote(time)
                         val key = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
                         val setup = chain.setup
                         if (key && !track.audio && setup != null && !H264.hasParameters(buffer, read)) {
